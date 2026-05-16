@@ -7,11 +7,11 @@ import (
 )
 
 type HealthHandler struct {
-	healthService *health.HealthService
+	healthService health.HealthService
 }
 
 // NewHandler instantiates the health service with required infrastructure dependencies
-func NewHandler(healthService *health.HealthService) *HealthHandler {
+func NewHandler(healthService health.HealthService) *HealthHandler {
 	return &HealthHandler{
 		healthService: healthService,
 	}
