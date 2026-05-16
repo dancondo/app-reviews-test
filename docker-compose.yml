@@ -22,6 +22,7 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-runway}?sslmode=disable
       PORT: "8080"
+      ITUNES_BASE_URL: ${ITUNES_BASE_URL:-https://itunes.apple.com}
     ports:
       - "8080:8080"
     depends_on:
