@@ -6,17 +6,19 @@ import (
 	"time"
 )
 
-// ReviewsRepository interacts with Postgres.
-// db is intentionally unexported.
-type HealthRepository struct {
+type healthRepository struct {
 	db *sql.DB
 }
 
-func NewHealthRepository(db *sql.DB) *HealthRepository {
-	return &HealthRepository{db: db}
+type HealthRepository interface {
+	GetDBHealth(ctx context.Context) (bool, error)
 }
 
-func (r *HealthRepository) GetDBHealth(ctx context.Context) (bool, error) {
+func NewHealthRepository(db *sql.DB) HealthRepository {
+	return &healthRepository{db: db}
+}
+
+func (r *healthRepository) GetDBHealth(ctx context.Context) (bool, error) {
 	dbCtx, dbCancel := context.WithTimeout(ctx, 2*time.Second)
 	defer dbCancel()
 

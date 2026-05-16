@@ -5,11 +5,11 @@ import (
 )
 
 type HealthService struct {
-	repository *HealthRepository
+	repository HealthRepository
 }
 
 // NewService instantiates the health service with required infrastructure dependencies
-func NewService(repository *HealthRepository) *HealthService {
+func NewService(repository HealthRepository) *HealthService {
 	return &HealthService{
 		repository: repository,
 	}
