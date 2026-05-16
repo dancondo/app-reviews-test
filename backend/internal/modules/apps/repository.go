@@ -26,17 +26,24 @@ const (
   RETURNING id`
 )
 
-// AppsRepository persists App rows in Postgres.
-// db is intentionally unexported: callers go through the methods.
-type AppsRepository struct {
+type AppsRepository interface {
+	GetAllApps(ctx context.Context, limit, offset int) ([]App, error)
+	GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error)
+	GetAppBySlug(ctx context.Context, slug string) (*App, error)
+	CreateApp(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error)
+}
+
+type appsRepository struct {
 	db *sql.DB
 }
 
-func NewAppsRepository(db *sql.DB) *AppsRepository {
-	return &AppsRepository{db: db}
+func NewAppsRepository(db *sql.DB) AppsRepository {
+	return &appsRepository{db: db}
 }
 
-func (r *AppsRepository) GetAllApps(ctx context.Context, limit, offset int) ([]App, error) {
+var _ AppsRepository = (*appsRepository)(nil)
+
+func (r *appsRepository) GetAllApps(ctx context.Context, limit, offset int) ([]App, error) {
 	rows, err := r.db.QueryContext(ctx, queryGetAllApps, limit, offset)
 	if err != nil {
 		return nil, fmt.Errorf("apps: get all: %w", err)
@@ -57,7 +64,7 @@ func (r *AppsRepository) GetAllApps(ctx context.Context, limit, offset int) ([]A
 	return apps, nil
 }
 
-func (r *AppsRepository) GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error) {
+func (r *appsRepository) GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error) {
 	var a App
 	err := r.db.QueryRowContext(ctx, queryGetAppByExternalID, provider, externalID).
 		Scan(&a.ID, &a.Slug, &a.Name, &a.Provider, &a.ExternalID)
@@ -70,7 +77,7 @@ func (r *AppsRepository) GetAppByExternalID(ctx context.Context, provider Provid
 	return &a, nil
 }
 
-func (r *AppsRepository) GetAppBySlug(ctx context.Context, slug string) (*App, error) {
+func (r *appsRepository) GetAppBySlug(ctx context.Context, slug string) (*App, error) {
 	var a App
 	err := r.db.QueryRowContext(ctx, queryGetAppBySlug, slug).
 		Scan(&a.ID, &a.Slug, &a.Name, &a.Provider, &a.ExternalID)
@@ -83,7 +90,7 @@ func (r *AppsRepository) GetAppBySlug(ctx context.Context, slug string) (*App, e
 	return &a, nil
 }
 
-func (r *AppsRepository) CreateApp(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error) {
+func (r *appsRepository) CreateApp(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error) {
 	var id int64
 	if err := r.db.QueryRowContext(ctx, queryCreateApp, slug, name, provider, externalID).Scan(&id); err != nil {
 		return nil, fmt.Errorf("apps: create: %w", err)
