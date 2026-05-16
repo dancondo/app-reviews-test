@@ -29,3 +29,25 @@ CREATE TABLE IF NOT EXISTS apps (
 
 CREATE UNIQUE INDEX IF NOT EXISTS apps_provider_external_id_idx
     ON apps (provider, external_id);
+
+-- reviews: app-store reviews tied to apps.id
+CREATE TABLE IF NOT EXISTS reviews (
+    id           BIGSERIAL    PRIMARY KEY,
+    external_id  TEXT         NOT NULL,
+    app_id       BIGINT       NOT NULL,
+    author       TEXT         NOT NULL,
+    score        INT          NOT NULL,
+    title        TEXT,
+    body         TEXT,
+    version      TEXT,
+    raw_payload  TEXT,
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    reviewed_at  TIMESTAMPTZ  NOT NULL,
+    CONSTRAINT fk_reviews_app
+        FOREIGN KEY (app_id) REFERENCES apps(id) ON DELETE CASCADE,
+    CONSTRAINT uq_reviews_app_external
+        UNIQUE (app_id, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS reviews_app_reviewed_at_idx
+    ON reviews (app_id, reviewed_at DESC);
