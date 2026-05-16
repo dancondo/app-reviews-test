@@ -16,3 +16,7 @@ type App struct {
 	Provider   Provider `json:"provider"`
 	ExternalID string   `json:"externalId"`
 }
+
+func (p Provider) valid() bool {
+	return p == ProviderApple || p == ProviderGoogle
+}
