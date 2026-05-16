@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -10,26 +9,19 @@ import (
 	"runway/backend/internal/modules/apps"
 )
 
-type appsService interface {
-	GetAllApps(ctx context.Context, limit, offset int) ([]apps.App, error)
-	GetAppByExternalID(ctx context.Context, provider apps.Provider, externalID string) (*apps.App, error)
-	GetAppBySlug(ctx context.Context, slug string) (*apps.App, error)
-	CreateApp(ctx context.Context, name, externalID string, provider apps.Provider) (*apps.App, error)
-}
-
 type Handler struct {
-	svc appsService
+	appsService apps.AppsService
 }
 
-func NewHandler(svc appsService) *Handler {
-	return &Handler{svc: svc}
+func NewHandler(appsService apps.AppsService) *Handler {
+	return &Handler{appsService: appsService}
 }
 
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	limit := clampInt(queryInt(r, "limit", 25), 1, 100)
 	offset := maxInt(queryInt(r, "offset", 0), 0)
 
-	list, err := h.svc.GetAllApps(r.Context(), limit, offset)
+	list, err := h.appsService.GetAllApps(r.Context(), limit, offset)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -45,7 +37,7 @@ func (h *Handler) LookupByExternalID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := h.svc.GetAppByExternalID(r.Context(), apps.Provider(provider), externalID)
+	app, err := h.appsService.GetAppByExternalID(r.Context(), apps.Provider(provider), externalID)
 	if err != nil {
 		if errors.Is(err, apps.ErrInvalidProvider) {
 			writeError(w, http.StatusBadRequest, "invalid provider")
@@ -68,7 +60,7 @@ func (h *Handler) GetBySlug(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := h.svc.GetAppBySlug(r.Context(), slug)
+	app, err := h.appsService.GetAppBySlug(r.Context(), slug)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal error")
 		return
@@ -91,7 +83,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	app, err := h.svc.CreateApp(r.Context(), body.Name, body.ExternalID, body.Provider)
+	app, err := h.appsService.CreateApp(r.Context(), body.Name, body.ExternalID, body.Provider)
 	if err != nil {
 		if errors.Is(err, apps.ErrInvalidProvider) {
 			writeError(w, http.StatusBadRequest, "invalid provider")
