@@ -11,7 +11,7 @@ import (
 	"github.com/lib/pq"
 )
 
-func newTestRepo(t *testing.T) (*ReviewsRepository, sqlmock.Sqlmock, func()) {
+func newTestRepo(t *testing.T) (ReviewsRepository, sqlmock.Sqlmock, func()) {
 	t.Helper()
 	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
 	if err != nil {

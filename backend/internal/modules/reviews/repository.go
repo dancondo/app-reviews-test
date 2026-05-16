@@ -28,13 +28,17 @@ RETURNING id, created_at`
 )
 
 // ReviewsRepository persists Review rows in Postgres.
-// db is intentionally unexported.
-type ReviewsRepository struct {
+type ReviewsRepository interface {
+	GetAppReviewsByDateRange(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
+	CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error)
+}
+
+type reviewsRepository struct {
 	db *sql.DB
 }
 
-func NewReviewsRepository(db *sql.DB) *ReviewsRepository {
-	return &ReviewsRepository{db: db}
+func NewReviewsRepository(db *sql.DB) ReviewsRepository {
+	return &reviewsRepository{db: db}
 }
 
 // CreateReviewInput is the value object accepted by CreateReview.
@@ -56,7 +60,7 @@ type CreateReviewInput struct {
 // re-ingested rows.
 var ErrDuplicateReview = errors.New("reviews: duplicate (app_id, external_id)")
 
-func (r *ReviewsRepository) GetAppReviewsByDateRange(
+func (r *reviewsRepository) GetAppReviewsByDateRange(
 	ctx context.Context,
 	appID int64,
 	count, offset int,
@@ -101,7 +105,7 @@ func (r *ReviewsRepository) GetAppReviewsByDateRange(
 	return reviews, nil
 }
 
-func (r *ReviewsRepository) CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error) {
+func (r *reviewsRepository) CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error) {
 	var (
 		id        int64
 		createdAt time.Time
@@ -119,6 +123,7 @@ func (r *ReviewsRepository) CreateReview(ctx context.Context, in CreateReviewInp
 		in.RawPayload,
 		in.ReviewedAt,
 	).Scan(&id, &createdAt)
+
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" {
@@ -126,6 +131,7 @@ func (r *ReviewsRepository) CreateReview(ctx context.Context, in CreateReviewInp
 		}
 		return nil, fmt.Errorf("reviews: create: %w", err)
 	}
+
 	return &Review{
 		ID:         id,
 		ExternalID: in.ExternalID,
