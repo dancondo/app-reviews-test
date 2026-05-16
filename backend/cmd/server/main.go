@@ -26,7 +26,8 @@ func main() {
 	defer db.Close()
 	log.Println("database: connected and schema applied")
 
-	healthService := health.NewService(db)
+	healthRepository := health.NewHealthRepository(db)
+	healthService := health.NewService(healthRepository)
 
 	router := app.NewRouter(healthService)
 

@@ -2,37 +2,26 @@ package health
 
 import (
 	"context"
-	"database/sql"
-	"time"
 )
 
 type HealthService struct {
-	db *sql.DB
+	repository *HealthRepository
 }
 
 // NewService instantiates the health service with required infrastructure dependencies
-func NewService(db *sql.DB) *HealthService {
+func NewService(repository *HealthRepository) *HealthService {
 	return &HealthService{
-		db: db,
+		repository: repository,
 	}
 }
 
 // GetDBHealth gets the database status
 func (s *HealthService) GetDBHealth(ctx context.Context) DependencyHealth {
-	dependencyHealth := DependencyHealth{
+	healthy, err := s.repository.GetDBHealth(ctx)
+
+	return DependencyHealth{
 		Name:    "DB",
-		Healthy: true,
+		Healthy: healthy,
+		Error:   err.Error(),
 	}
-
-	dbCtx, dbCancel := context.WithTimeout(ctx, 2*time.Second)
-	defer dbCancel()
-
-	err := s.db.PingContext(dbCtx)
-
-	if err != nil {
-		dependencyHealth.Healthy = false
-		dependencyHealth.Error = err.Error()
-	}
-
-	return dependencyHealth
 }
