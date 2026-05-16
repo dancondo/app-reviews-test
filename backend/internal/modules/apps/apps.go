@@ -10,11 +10,11 @@ const (
 
 // App is one entry in the apps catalog the backend polls reviews for.
 type App struct {
-	ID         int64    `json:"id"`
-	Slug       string   `json:"slug"`
-	Name       string   `json:"name"`
-	Provider   Provider `json:"provider"`
-	ExternalID string   `json:"externalId"`
+	ID         int64
+	Slug       string
+	Name       string
+	Provider   Provider
+	ExternalID string
 }
 
 func (p Provider) valid() bool {

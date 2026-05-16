@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"runway/backend/internal/app"
+	"runway/backend/internal/modules/apps"
 	"runway/backend/internal/modules/health"
 	"runway/backend/internal/shared/config"
 	"runway/backend/internal/shared/database"
@@ -29,7 +30,10 @@ func main() {
 	healthRepository := health.NewHealthRepository(db)
 	healthService := health.NewService(healthRepository)
 
-	router := app.NewRouter(healthService)
+	appsRepository := apps.NewAppsRepository(db)
+	appsService := apps.NewService(appsRepository)
+
+	router := app.NewRouter(healthService, appsService)
 
 	srv := &http.Server{
 		Addr:         ":" + cfg.Port,
