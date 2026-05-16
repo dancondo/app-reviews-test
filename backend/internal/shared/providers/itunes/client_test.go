@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func newTestClient(t *testing.T, h http.Handler) (*Client, *httptest.Server, func()) {
+func newTestClient(t *testing.T, h http.Handler) (Client, *httptest.Server, func()) {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	return NewClient(srv.URL, srv.Client()), srv, srv.Close
@@ -85,6 +85,48 @@ func TestClient(t *testing.T) {
 		}
 		if feed.Reviews[0] != want {
 			t.Errorf("Reviews[0] = %+v, want %+v", feed.Reviews[0], want)
+		}
+		if feed.PreviousPage != nil || feed.NextPage != nil || feed.LastPage != nil {
+			t.Errorf("pagination pointers should be nil when feed has no links; got prev=%v next=%v last=%v",
+				feed.PreviousPage, feed.NextPage, feed.LastPage)
+		}
+	})
+
+	t.Run("GetReviews_paginationLinks", func(t *testing.T) {
+		const paginatedFeed = `{
+  "feed": {
+    "entry": [],
+    "link": [
+      {"attributes": {"rel": "self",     "href": "https://itunes.apple.com/us/rss/customerreviews/id=595068606/sortBy=mostRecent/page=5/json"}},
+      {"attributes": {"rel": "first",    "href": "https://itunes.apple.com/us/rss/customerreviews/id=595068606/sortBy=mostRecent/page=1/json"}},
+      {"attributes": {"rel": "previous", "href": "https://itunes.apple.com/us/rss/customerreviews/id=595068606/sortBy=mostRecent/page=4/json"}},
+      {"attributes": {"rel": "next",     "href": "https://itunes.apple.com/us/rss/customerreviews/id=595068606/sortBy=mostRecent/page=6/json"}},
+      {"attributes": {"rel": "last",     "href": "https://itunes.apple.com/us/rss/customerreviews/id=595068606/sortBy=mostRecent/page=10/json"}}
+    ]
+  }
+}`
+
+		c, _, cleanup := newTestClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, paginatedFeed)
+		}))
+		defer cleanup()
+
+		feed, err := c.GetReviews(context.Background(), GetReviewsParams{AppID: appID, Page: 5})
+		if err != nil {
+			t.Fatalf("GetReviews: %v", err)
+		}
+
+		if len(feed.Links) != 5 {
+			t.Errorf("len(Links) = %d, want 5 (raw link array should be preserved)", len(feed.Links))
+		}
+		if feed.PreviousPage == nil || *feed.PreviousPage != 4 {
+			t.Errorf("PreviousPage = %v, want 4", feed.PreviousPage)
+		}
+		if feed.NextPage == nil || *feed.NextPage != 6 {
+			t.Errorf("NextPage = %v, want 6", feed.NextPage)
+		}
+		if feed.LastPage == nil || *feed.LastPage != 10 {
+			t.Errorf("LastPage = %v, want 10", feed.LastPage)
 		}
 	})
 

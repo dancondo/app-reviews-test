@@ -38,13 +38,33 @@ type RawReview struct {
 	Updated Labeled      `json:"updated"`
 }
 
+// LinkAttributes mirrors the `attributes` block on a feed link entry —
+// `rel` is one of "self", "first", "previous", "next", "last", "alternate",
+// and `href` is the URL of that page.
+type LinkAttributes struct {
+	Rel  string `json:"rel"`
+	Href string `json:"href"`
+}
+
+// Link mirrors one item in Apple's `feed.link` array.
+type Link struct {
+	Attributes LinkAttributes `json:"attributes"`
+}
+
 // ReviewFeed is one page of reviews for a given app. AppID and Page are
-// echoed from the request (Apple doesn't repeat them in the body), while
-// Reviews is the decoded `feed.entry` array as-is.
+// echoed from the request (Apple doesn't repeat them in the body), Reviews
+// and Links are the decoded `feed.entry` / `feed.link` arrays as-is, and
+// PreviousPage / NextPage / LastPage are page numbers parsed out of the
+// matching Link hrefs (nil when Apple omits that rel — e.g. PreviousPage
+// is nil on page 1 and NextPage is nil on the last page).
 type ReviewFeed struct {
-	AppID   string
-	Page    int
-	Reviews []RawReview
+	AppID        string
+	Page         int
+	Reviews      []RawReview
+	Links        []Link
+	PreviousPage *int
+	NextPage     *int
+	LastPage     *int
 }
 
 // HTTPError is returned for any non-2xx response so callers can branch on
