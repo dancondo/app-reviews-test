@@ -2,7 +2,7 @@
 
 help:
 	@echo "Available targets:"
-	@echo "  make up         - Start db + backend via docker compose"
+	@echo "  make up         - Start db (detached) + backend + frontend (foreground) via docker compose"
 	@echo "  make down       - Stop docker compose services"
 	@echo "  make logs       - Tail docker compose logs"
 	@echo "  make db         - Start only the Postgres container"
@@ -14,7 +14,8 @@ help:
 	@echo "  make clean      - Stop services and drop the Postgres volume"
 
 up:
-	docker compose up -d db backend
+	docker compose up -d db
+	docker compose up backend frontend
 
 down:
 	docker compose down
