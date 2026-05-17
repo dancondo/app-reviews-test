@@ -945,6 +945,66 @@ func TestReviewsService(t *testing.T) {
 		}
 	})
 
+	t.Run("ProcessJob_nextPageEqualsCurrentPage_terminates", func(t *testing.T) {
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				// Self-loop: provider hands back the same page as next.
+				return feedFromReviews([]Review{pageReview("a", 5)}, intPtr(p.Page)), nil
+			},
+		}
+		var applyCalls int
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan, LastProcessedPage: 10}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if fetchCalls != 1 {
+			t.Errorf("fetch calls = %d, want 1 (must not loop when nextPage does not advance)", fetchCalls)
+		}
+		if applyCalls != 1 {
+			t.Errorf("apply calls = %d, want 1", applyCalls)
+		}
+	})
+
+	t.Run("ProcessJob_nextPageLessThanCurrentPage_terminates", func(t *testing.T) {
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				// Backward link: provider points next at an earlier page.
+				return feedFromReviews([]Review{pageReview("a", 5)}, intPtr(p.Page-1)), nil
+			},
+		}
+		var applyCalls int
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan, LastProcessedPage: 10}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if fetchCalls != 1 {
+			t.Errorf("fetch calls = %d, want 1 (must not loop when nextPage moves backward)", fetchCalls)
+		}
+		if applyCalls != 1 {
+			t.Errorf("apply calls = %d, want 1", applyCalls)
+		}
+	})
+
 	t.Run("ProcessJob_resumesFromLastProcessedPage", func(t *testing.T) {
 		var firstPageFetched int
 		client := &fakeItunesClient{

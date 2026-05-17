@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -92,15 +95,21 @@ func (f *fakeAppsService) CreateApp(context.Context, string, string, apps.Provid
 }
 
 func newHandler(rsvc *fakeReviewsService, asvc *fakeAppsService) *Handler {
-	return &Handler{reviewsService: rsvc, appsService: asvc, now: func() time.Time {
-		return time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
-	}}
+	return &Handler{
+		reviewsService: rsvc,
+		appsService:    asvc,
+		now: func() time.Time {
+			return time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
+		},
+		jobsStreamPoll:      jobsStreamPollInterval,
+		jobsStreamKeepalive: jobsStreamKeepalive,
+	}
 }
 
 func newRouterForTest(h *Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/apps/{slug}/reviews/job", h.EnqueueScan)
-	mux.HandleFunc("GET /api/apps/{slug}/reviews/jobs", h.GetAppJobsSummary)
+	mux.HandleFunc("GET /api/apps/{slug}/reviews/jobs", h.StreamAppJobsSummary)
 	mux.HandleFunc("GET /api/apps/{slug}/reviews", h.ListReviews)
 	return mux
 }
@@ -118,6 +127,57 @@ func decodeBody(t *testing.T, rr *httptest.ResponseRecorder, into any) {
 	if err := json.Unmarshal(rr.Body.Bytes(), into); err != nil {
 		t.Fatalf("decode body: %v (body=%q)", err, rr.Body.String())
 	}
+}
+
+// sseStream is a thin wrapper around the response body of a live SSE
+// connection. Tests use it to read framed events one at a time and tear the
+// stream down cleanly via Close.
+type sseStream struct {
+	res    *http.Response
+	reader *bufio.Reader
+	cancel context.CancelFunc
+}
+
+func (s *sseStream) Close() {
+	s.cancel()
+	_ = s.res.Body.Close()
+}
+
+// next reads forward until the next `data: ...` frame and returns the payload
+// (the bytes after `data: ` and before the terminating newline). Comment
+// frames (`: keepalive`) and blank lines are skipped.
+func (s *sseStream) next(t *testing.T) string {
+	t.Helper()
+	for {
+		line, err := s.reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read SSE frame: %v", err)
+		}
+		if strings.HasPrefix(line, "data: ") {
+			return strings.TrimRight(strings.TrimPrefix(line, "data: "), "\n")
+		}
+	}
+}
+
+func openSSE(t *testing.T, srv *httptest.Server, target string) *sseStream {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+target, nil)
+	if err != nil {
+		cancel()
+		t.Fatalf("build request: %v", err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cancel()
+		t.Fatalf("open SSE: %v", err)
+	}
+	if got := res.Header.Get("Content-Type"); got != "text/event-stream" {
+		_ = res.Body.Close()
+		cancel()
+		t.Fatalf("Content-Type = %q, want text/event-stream (status=%d)", got, res.StatusCode)
+	}
+	return &sseStream{res: res, reader: bufio.NewReader(res.Body), cancel: cancel}
 }
 
 func appFixture() *apps.App {
@@ -218,7 +278,7 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_availableToSchedule", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_availableToSchedule", func(t *testing.T) {
 		rsvc := &fakeReviewsService{
 			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
 				return &reviews.AppJobsSummary{Status: reviews.JobsSummaryStatusAvailableToSchedule}, nil
@@ -227,13 +287,16 @@ func TestHandler(t *testing.T) {
 		asvc := &fakeAppsService{
 			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
 		}
-		rr := do(t, newRouterForTest(newHandler(rsvc, asvc)), http.MethodGet, "/api/apps/apple-389801252/reviews/jobs", nil)
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
-		}
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
 		var body AppJobsSummaryResponse
-		decodeBody(t, rr, &body)
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
 		if body.Status != "available-to-schedule" {
 			t.Errorf("status = %q, want available-to-schedule", body.Status)
 		}
@@ -245,7 +308,7 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_jobScheduled_withCurrentJob", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_jobScheduled_withCurrentJob", func(t *testing.T) {
 		current := jobFixture()
 		current.Status = reviews.IngestionJobStatusQueued
 		rsvc := &fakeReviewsService{
@@ -259,13 +322,16 @@ func TestHandler(t *testing.T) {
 		asvc := &fakeAppsService{
 			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
 		}
-		rr := do(t, newRouterForTest(newHandler(rsvc, asvc)), http.MethodGet, "/api/apps/apple-389801252/reviews/jobs", nil)
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rr.Code)
-		}
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
 		var body AppJobsSummaryResponse
-		decodeBody(t, rr, &body)
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
 		if body.Status != "job-scheduled" {
 			t.Errorf("status = %q, want job-scheduled", body.Status)
 		}
@@ -277,7 +343,7 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_processing_currentJobAndPrevious", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_processing_currentJobAndPrevious", func(t *testing.T) {
 		current := jobFixture()
 		current.Status = reviews.IngestionJobStatusProcessing
 		completed := time.Date(2026, 5, 17, 10, 0, 0, 0, time.UTC)
@@ -300,13 +366,16 @@ func TestHandler(t *testing.T) {
 		asvc := &fakeAppsService{
 			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
 		}
-		rr := do(t, newRouterForTest(newHandler(rsvc, asvc)), http.MethodGet, "/api/apps/apple-389801252/reviews/jobs", nil)
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rr.Code)
-		}
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
 		var body AppJobsSummaryResponse
-		decodeBody(t, rr, &body)
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
 		if body.Status != "processing" {
 			t.Errorf("status = %q, want processing", body.Status)
 		}
@@ -321,7 +390,7 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_error_priorFailed", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_error_priorFailed", func(t *testing.T) {
 		previous := &reviews.IngestionJob{
 			ID:     41,
 			AppID:  7,
@@ -338,13 +407,16 @@ func TestHandler(t *testing.T) {
 		asvc := &fakeAppsService{
 			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
 		}
-		rr := do(t, newRouterForTest(newHandler(rsvc, asvc)), http.MethodGet, "/api/apps/apple-389801252/reviews/jobs", nil)
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
 
-		if rr.Code != http.StatusOK {
-			t.Fatalf("status = %d, want 200", rr.Code)
-		}
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
 		var body AppJobsSummaryResponse
-		decodeBody(t, rr, &body)
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
 		if body.Status != "error" {
 			t.Errorf("status = %q, want error", body.Status)
 		}
@@ -356,7 +428,57 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_appNotFound_returns404", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_emitsOnlyOnChange", func(t *testing.T) {
+		current := jobFixture()
+		current.Status = reviews.IngestionJobStatusQueued
+		summaries := []*reviews.AppJobsSummary{
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule},
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule},
+			{Status: reviews.JobsSummaryStatusJobScheduled, CurrentJob: current},
+		}
+		var calls int32
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				i := int(atomic.AddInt32(&calls, 1)) - 1
+				if i >= len(summaries) {
+					i = len(summaries) - 1
+				}
+				return summaries[i], nil
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		h := newHandler(rsvc, asvc)
+		h.jobsStreamPoll = 5 * time.Millisecond
+		h.jobsStreamKeepalive = 1 * time.Hour // suppress keepalive frames
+
+		srv := httptest.NewServer(newRouterForTest(h))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var first AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &first); err != nil {
+			t.Fatalf("decode first frame: %v", err)
+		}
+		if first.Status != "available-to-schedule" {
+			t.Errorf("first.status = %q, want available-to-schedule", first.Status)
+		}
+
+		// Second frame should skip the duplicate available-to-schedule
+		// summary and surface the next distinct payload (job-scheduled).
+		var second AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &second); err != nil {
+			t.Fatalf("decode second frame: %v", err)
+		}
+		if second.Status != "job-scheduled" {
+			t.Errorf("second.status = %q, want job-scheduled", second.Status)
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_appNotFound_returns404", func(t *testing.T) {
 		rsvc := &fakeReviewsService{}
 		asvc := &fakeAppsService{
 			getBySlugFn: func(context.Context, string) (*apps.App, error) { return nil, nil },
@@ -368,7 +490,7 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("GetAppJobsSummary_serviceError_returns500", func(t *testing.T) {
+	t.Run("StreamAppJobsSummary_serviceError_returns500", func(t *testing.T) {
 		rsvc := &fakeReviewsService{
 			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
 				return nil, errors.New("boom")

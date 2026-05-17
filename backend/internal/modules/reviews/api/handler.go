@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"time"
@@ -15,16 +18,32 @@ const (
 	defaultListLimit = 20
 	maxListLimit     = 100
 	defaultRange     = reviews.Range48H
+
+	jobsStreamPollInterval = 1 * time.Second
+	jobsStreamKeepalive    = 20 * time.Second
 )
 
 type Handler struct {
 	reviewsService reviews.ReviewsService
 	appsService    apps.AppsService
 	now            func() time.Time
+
+	// jobsStreamPoll is the cadence at which StreamAppJobsSummary re-checks
+	// the summary; jobsStreamKeepalive is the cadence at which it writes a
+	// comment frame to keep proxies from closing the connection. Both are
+	// fields (not constants) so tests can inject sub-second intervals.
+	jobsStreamPoll      time.Duration
+	jobsStreamKeepalive time.Duration
 }
 
 func NewHandler(reviewsService reviews.ReviewsService, appsService apps.AppsService) *Handler {
-	return &Handler{reviewsService: reviewsService, appsService: appsService, now: time.Now}
+	return &Handler{
+		reviewsService:      reviewsService,
+		appsService:         appsService,
+		now:                 time.Now,
+		jobsStreamPoll:      jobsStreamPollInterval,
+		jobsStreamKeepalive: jobsStreamKeepalive,
+	}
 }
 
 // EnqueueScan handles POST /api/apps/{slug}/reviews/job.
@@ -53,10 +72,13 @@ func (h *Handler) EnqueueScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, toJobResponse(job))
 }
 
-// GetAppJobsSummary handles GET /api/apps/{slug}/reviews/jobs. The response
-// folds the most recent active job and the most recent finished job into a
-// single status the UI renders directly.
-func (h *Handler) GetAppJobsSummary(w http.ResponseWriter, r *http.Request) {
+// StreamAppJobsSummary handles GET /api/apps/{slug}/reviews/jobs as a
+// Server-Sent Events stream. The first event carries the current rollup;
+// subsequent `data:` frames are emitted only when the rollup payload
+// changes, with `: keepalive` comment frames in between to keep proxies
+// from closing the idle connection. The stream ends when the client
+// disconnects (r.Context() is canceled).
+func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 
 	app, err := h.appsService.GetAppBySlug(r.Context(), slug)
@@ -69,12 +91,71 @@ func (h *Handler) GetAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+
 	summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "get jobs summary")
 		return
 	}
-	writeJSON(w, http.StatusOK, toAppJobsSummaryResponse(summary))
+	last, err := json.Marshal(toAppJobsSummaryResponse(summary))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "encode summary")
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	if _, err := fmt.Fprintf(w, "data: %s\n\n", last); err != nil {
+		return
+	}
+	flusher.Flush()
+
+	poll := time.NewTicker(h.jobsStreamPoll)
+	defer poll.Stop()
+	keepalive := time.NewTicker(h.jobsStreamKeepalive)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-poll.C:
+			summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
+			if err != nil {
+				if r.Context().Err() != nil {
+					return
+				}
+				log.Printf("reviews stream: get summary: %v", err)
+				continue
+			}
+			next, err := json.Marshal(toAppJobsSummaryResponse(summary))
+			if err != nil {
+				log.Printf("reviews stream: marshal summary: %v", err)
+				continue
+			}
+			if bytes.Equal(next, last) {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", next); err != nil {
+				return
+			}
+			flusher.Flush()
+			last = next
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }
 
 // ListReviews handles GET /api/apps/{slug}/reviews?limit=&offset=&range=.

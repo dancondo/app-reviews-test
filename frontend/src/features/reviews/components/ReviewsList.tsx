@@ -1,13 +1,75 @@
+import { useState } from "react";
 import { useReviews } from "../hooks";
-import type { Review } from "../types";
+import type { Review, ReviewsRange } from "../types";
+import { Button } from "../../../shared/components/Button";
 
 interface ReviewsListProps {
   slug: string;
 }
 
-export function ReviewsList({ slug }: ReviewsListProps) {
-  const { data, loading, error } = useReviews({ slug, range: "48h" });
+const RANGE_OPTIONS: { value: ReviewsRange; label: string }[] = [
+  { value: "1h",  label: "Last hour"     },
+  { value: "12h", label: "Last 12 hours" },
+  { value: "24h", label: "Last 24 hours" },
+  { value: "48h", label: "Last 48 hours" },
+  { value: "1w",  label: "Last week"     },
+  { value: "1m",  label: "Last month"    },
+];
 
+const RANGE_EMPTY_SUFFIX: Record<ReviewsRange, string> = {
+  "1h":  "hour",
+  "12h": "12 hours",
+  "24h": "24 hours",
+  "48h": "48 hours",
+  "1w":  "week",
+  "1m":  "month",
+};
+
+export function ReviewsList({ slug }: ReviewsListProps) {
+  const [range, setRange] = useState<ReviewsRange>("48h");
+  const { data, loading, error, refetch } = useReviews({ slug, range });
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center justify-end gap-2">
+        <label htmlFor="reviews-range" className="text-sm text-ink/60">
+          Range
+        </label>
+        <select
+          id="reviews-range"
+          value={range}
+          onChange={(e) => setRange(e.target.value as ReviewsRange)}
+          className="rounded border border-ink/10 bg-white px-2 py-1 text-sm text-ink"
+        >
+          {RANGE_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>{o.label}</option>
+          ))}
+        </select>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => refetch()}
+          disabled={loading}
+        >
+          {loading ? "Reloading…" : "Reload"}
+        </Button>
+      </div>
+      <ReviewsBody data={data} loading={loading} error={error} range={range} />
+    </div>
+  );
+}
+
+function ReviewsBody({
+  data,
+  loading,
+  error,
+  range,
+}: {
+  data:    Review[];
+  loading: boolean;
+  error:   Error | null;
+  range:   ReviewsRange;
+}) {
   if (error) {
     return (
       <p className="rounded border border-error/40 bg-error/10 px-3 py-2 text-sm text-error">
@@ -23,7 +85,7 @@ export function ReviewsList({ slug }: ReviewsListProps) {
   if (!loading && data.length === 0) {
     return (
       <p className="rounded border border-ink/10 bg-white px-3 py-6 text-center text-sm text-ink/60">
-        No reviews in the last 48 hours.
+        No reviews in the last {RANGE_EMPTY_SUFFIX[range]}.
       </p>
     );
   }

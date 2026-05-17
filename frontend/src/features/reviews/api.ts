@@ -1,6 +1,5 @@
 import { get, post } from "../../providers/api";
 import type {
-  AppJobsSummary,
   IngestionJob,
   ListReviewsParams,
   ListReviewsResponse,
@@ -14,10 +13,6 @@ export function listReviews(params: ListReviewsParams): Promise<ListReviewsRespo
   if (range  !== undefined) q.set("range",  range);
   const qs = q.toString();
   return get<ListReviewsResponse>(`/apps/${slug}/reviews${qs ? `?${qs}` : ""}`);
-}
-
-export function getReviewsJobSummary(slug: string): Promise<AppJobsSummary> {
-  return get<AppJobsSummary>(`/apps/${slug}/reviews/jobs`);
 }
 
 export function enqueueReviewJob(slug: string): Promise<IngestionJob> {

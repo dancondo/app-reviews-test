@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -256,7 +257,7 @@ func (s *reviewsService) ProcessJob(ctx context.Context, job *IngestionJob) erro
 		return fmt.Errorf("reviews: process job %d: app %d: %w", job.ID, job.AppID, ErrAppNotFound)
 	}
 
-	fmt.Printf("reviews: procesing job for app %d (job id: %d)", app.ID, job.ID)
+	log.Printf("reviews: processing job for app %d (job id: %d)", app.ID, job.ID)
 	page := job.LastProcessedPage
 	if page == 0 {
 		page = 1
@@ -269,7 +270,7 @@ func (s *reviewsService) ProcessJob(ctx context.Context, job *IngestionJob) erro
 	watermark := job.LastProcessedReviewExternalID
 
 	for {
-		fmt.Printf("reivews: start procesing page %d for app %d (job id: %d)", page, app.ID, job.ID)
+		log.Printf("reviews: start processing page %d for app %d (job id: %d)", page, app.ID, job.ID)
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("reviews: process job %d: %w", job.ID, err)
 		}
@@ -279,7 +280,7 @@ func (s *reviewsService) ProcessJob(ctx context.Context, job *IngestionJob) erro
 			return fmt.Errorf("reviews: process job %d: fetch page %d: %w", job.ID, page, err)
 		}
 		if len(pageReviews) == 0 {
-			fmt.Printf("reviews: no reviews returned from provider for app %d (job id: %d)", app.ID, job.ID)
+			log.Printf("reviews: no reviews returned from provider for app %d (job id: %d)", app.ID, job.ID)
 			return nil
 		}
 
@@ -320,11 +321,15 @@ func (s *reviewsService) ProcessJob(ctx context.Context, job *IngestionJob) erro
 		}
 
 		if terminate {
-			fmt.Printf("reviews: terminating process - no new reviews passed checkpoint for app %d (job id: %d)", app.ID, job.ID)
+			log.Printf("reviews: terminating process - no new reviews passed checkpoint for app %d (job id: %d)", app.ID, job.ID)
 			return nil
 		}
-		if nextPage == 0 {
-			fmt.Printf("reviews: terminating process - no next page for app %d (job id: %d)", app.ID, job.ID)
+		// Pagination invariant: page numbers must monotonically increase.
+		// Apple's RSS feed has been observed returning a `next` link that
+		// points back at the current page past the ~10-page cap, which
+		// would otherwise spin this loop forever.
+		if nextPage <= page {
+			log.Printf("reviews: terminating process - provider next page %d did not advance from %d for app %d (job id: %d)", nextPage, page, app.ID, job.ID)
 			return nil
 		}
 		page = nextPage

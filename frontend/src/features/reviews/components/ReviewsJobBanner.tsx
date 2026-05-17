@@ -15,8 +15,8 @@ export function ReviewsJobBanner({ slug }: ReviewsJobBannerProps) {
       await enqueue.mutate(slug);
     } catch {
       // Swallowed — `enqueue.error` already holds the failure for the UI.
+      // The SSE stream delivers the post-enqueue status flip on its own.
     }
-    summary.refetch();
   }
 
   if (summary.error) {

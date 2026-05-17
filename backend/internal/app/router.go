@@ -34,7 +34,7 @@ func NewRouter(
 
 	// Reviews Endpoints
 	mux.HandleFunc("POST /api/apps/{slug}/reviews/job", reviewsHandler.EnqueueScan)
-	mux.HandleFunc("GET /api/apps/{slug}/reviews/jobs", reviewsHandler.GetAppJobsSummary)
+	mux.HandleFunc("GET /api/apps/{slug}/reviews/jobs", reviewsHandler.StreamAppJobsSummary)
 	mux.HandleFunc("GET /api/apps/{slug}/reviews", reviewsHandler.ListReviews)
 
 	return mux

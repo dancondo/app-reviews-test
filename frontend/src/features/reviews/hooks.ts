@@ -35,28 +35,26 @@ export function useReviews(params: ListReviewsParams) {
 }
 
 export function useReviewsJobSummary(slug: string) {
-  const [data, setData]       = useState<AppJobsSummary | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState<Error | null>(null);
-
-  const fetchSummary = useCallback(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    reviewsApi
-      .getReviewsJobSummary(slug)
-      .then((s) => { if (!cancelled) setData(s); })
-      .catch((e: Error) => { if (!cancelled) setError(e); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [slug]);
+  const [data, setData]   = useState<AppJobsSummary | null>(null);
+  const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
-    const cancel = fetchSummary();
-    return cancel;
-  }, [fetchSummary]);
+    setData(null);
+    setError(null);
+    const es = new EventSource(`/api/apps/${slug}/reviews/jobs`);
+    es.onmessage = (e) => {
+      try {
+        setData(JSON.parse(e.data) as AppJobsSummary);
+        setError(null);
+      } catch (err) {
+        setError(err as Error);
+      }
+    };
+    es.onerror = () => setError(new Error("Lost connection to job stream"));
+    return () => es.close();
+  }, [slug]);
 
-  return { data, loading, error, refetch: fetchSummary };
+  return { data, error, loading: data === null && error === null };
 }
 
 export function useEnqueueReviewJob() {
