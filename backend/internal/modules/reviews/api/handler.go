@@ -104,6 +104,16 @@ func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Clear per-connection deadlines: the server-wide WriteTimeout would
+	// otherwise kill this long-lived SSE stream after cfg.HTTPTimeout.
+	rc := http.NewResponseController(w)
+	if err := rc.SetWriteDeadline(time.Time{}); err != nil {
+		log.Printf("reviews stream: clear write deadline: %v", err)
+	}
+	if err := rc.SetReadDeadline(time.Time{}); err != nil {
+		log.Printf("reviews stream: clear read deadline: %v", err)
+	}
+
 	baselineCount, err := h.reviewsService.CountReviewsByAppID(r.Context(), app.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "count reviews")
