@@ -6,4 +6,5 @@ export const PATHS = {
 export const ROUTE_PATTERNS = {
   home:       "/",
   appReviews: "/apps/:slug/reviews",
+  notFound:   "*",
 } as const;
