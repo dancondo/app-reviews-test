@@ -38,3 +38,25 @@ type IngestionJob struct {
 	StartedAt                     *time.Time
 	CompletedAt                   *time.Time
 }
+
+// JobsSummaryStatus is the high-level pipeline state for an app, computed
+// from its most recent active and inactive ingestion jobs. The UI renders
+// against this rather than inspecting raw job statuses.
+type JobsSummaryStatus string
+
+const (
+	JobsSummaryStatusAvailableToSchedule JobsSummaryStatus = "available-to-schedule"
+	JobsSummaryStatusJobScheduled        JobsSummaryStatus = "job-scheduled"
+	JobsSummaryStatusProcessing          JobsSummaryStatus = "processing"
+	JobsSummaryStatusError               JobsSummaryStatus = "error"
+)
+
+// AppJobsSummary is the per-app rollup returned by ReviewsService.GetAppJobsSummary.
+// CurrentJob is non-nil only when an active (queued or processing) job exists;
+// PreviousJob is non-nil only when at least one job has finished
+// (completed / failed / canceled).
+type AppJobsSummary struct {
+	Status      JobsSummaryStatus
+	CurrentJob  *IngestionJob
+	PreviousJob *IngestionJob
+}

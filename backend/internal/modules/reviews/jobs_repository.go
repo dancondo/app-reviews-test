@@ -36,6 +36,14 @@ const (
  WHERE app_id = $1 AND status IN ('queued', 'processing')
  LIMIT 1`
 
+	queryGetMostRecentInactiveJobByAppID = `SELECT id, app_id, mode, status, last_processed_page,
+       last_processed_review_external_id, error, job_start_time,
+       created_at, updated_at, started_at, completed_at
+  FROM ingestion_jobs
+ WHERE app_id = $1 AND status IN ('completed', 'failed', 'canceled')
+ ORDER BY id DESC
+ LIMIT 1`
+
 	queryHasCompletedJob = `SELECT EXISTS (
     SELECT 1 FROM ingestion_jobs
      WHERE app_id = $1 AND status = 'completed'
@@ -95,6 +103,7 @@ type IngestionJobsRepository interface {
 	CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
 	GetJobByID(ctx context.Context, id int64) (*IngestionJob, error)
 	GetActiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error)
+	GetMostRecentInactiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error)
 	HasCompletedJob(ctx context.Context, appID int64) (bool, error)
 	ClaimNextQueuedJob(ctx context.Context) (*IngestionJob, error)
 	ReclaimOrphanedJobs(ctx context.Context) ([]int64, error)
@@ -185,6 +194,17 @@ func (r *ingestionJobsRepository) GetActiveJobByAppID(ctx context.Context, appID
 			return nil, nil
 		}
 		return nil, fmt.Errorf("reviews: jobs: get active by app: %w", err)
+	}
+	return job, nil
+}
+
+func (r *ingestionJobsRepository) GetMostRecentInactiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error) {
+	job, err := scanJob(r.db.QueryRowContext(ctx, queryGetMostRecentInactiveJobByAppID, appID))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reviews: jobs: get most recent inactive by app: %w", err)
 	}
 	return job, nil
 }

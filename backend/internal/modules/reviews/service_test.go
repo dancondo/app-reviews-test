@@ -39,15 +39,16 @@ func (f *fakeItunesClient) GetReviews(ctx context.Context, p itunes.GetReviewsPa
 }
 
 type fakeJobsRepo struct {
-	createJobFn          func(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
-	getJobByIDFn         func(ctx context.Context, id int64) (*IngestionJob, error)
-	getActiveByAppIDFn   func(ctx context.Context, appID int64) (*IngestionJob, error)
-	hasCompletedJobFn    func(ctx context.Context, appID int64) (bool, error)
-	claimNextQueuedJobFn func(ctx context.Context) (*IngestionJob, error)
-	reclaimOrphanedFn    func(ctx context.Context) ([]int64, error)
-	applyPageResultFn    func(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error)
-	markJobCompletedFn   func(ctx context.Context, id int64) error
-	markJobFailedFn      func(ctx context.Context, id int64, errMsg string) error
+	createJobFn               func(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
+	getJobByIDFn              func(ctx context.Context, id int64) (*IngestionJob, error)
+	getActiveByAppIDFn        func(ctx context.Context, appID int64) (*IngestionJob, error)
+	getMostRecentInactiveFn   func(ctx context.Context, appID int64) (*IngestionJob, error)
+	hasCompletedJobFn         func(ctx context.Context, appID int64) (bool, error)
+	claimNextQueuedJobFn      func(ctx context.Context) (*IngestionJob, error)
+	reclaimOrphanedFn         func(ctx context.Context) ([]int64, error)
+	applyPageResultFn         func(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error)
+	markJobCompletedFn        func(ctx context.Context, id int64) error
+	markJobFailedFn           func(ctx context.Context, id int64, errMsg string) error
 }
 
 func (f *fakeJobsRepo) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
@@ -58,6 +59,12 @@ func (f *fakeJobsRepo) GetJobByID(ctx context.Context, id int64) (*IngestionJob,
 }
 func (f *fakeJobsRepo) GetActiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error) {
 	return f.getActiveByAppIDFn(ctx, appID)
+}
+func (f *fakeJobsRepo) GetMostRecentInactiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error) {
+	if f.getMostRecentInactiveFn == nil {
+		return nil, nil
+	}
+	return f.getMostRecentInactiveFn(ctx, appID)
 }
 func (f *fakeJobsRepo) HasCompletedJob(ctx context.Context, appID int64) (bool, error) {
 	return f.hasCompletedJobFn(ctx, appID)
@@ -589,38 +596,144 @@ func TestReviewsService(t *testing.T) {
 		}
 	})
 
-	t.Run("GetJob_passesThrough", func(t *testing.T) {
-		want := &IngestionJob{ID: 11}
+	t.Run("GetAppJobsSummary_noJobs_availableToSchedule", func(t *testing.T) {
 		jobs := &fakeJobsRepo{
-			getJobByIDFn: func(_ context.Context, id int64) (*IngestionJob, error) {
-				if id != 11 {
-					t.Errorf("id = %d, want 11", id)
-				}
-				return want, nil
-			},
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
 		}
 		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
 
-		got, err := svc.GetJob(ctx, 11)
+		got, err := svc.GetAppJobsSummary(ctx, 7)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if got != want {
-			t.Errorf("got = %+v, want %+v", got, want)
+		if got.Status != JobsSummaryStatusAvailableToSchedule {
+			t.Errorf("status = %q, want available-to-schedule", got.Status)
+		}
+		if got.CurrentJob != nil || got.PreviousJob != nil {
+			t.Errorf("expected both jobs nil, got current=%+v previous=%+v", got.CurrentJob, got.PreviousJob)
 		}
 	})
 
-	t.Run("GetJob_notFound_preservesSentinel", func(t *testing.T) {
+	t.Run("GetAppJobsSummary_queued_jobScheduled", func(t *testing.T) {
+		current := &IngestionJob{ID: 1, Status: IngestionJobStatusQueued}
 		jobs := &fakeJobsRepo{
-			getJobByIDFn: func(context.Context, int64) (*IngestionJob, error) {
-				return nil, ErrJobNotFound
-			},
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return current, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
 		}
 		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
 
-		_, err := svc.GetJob(ctx, 404)
-		if !errors.Is(err, ErrJobNotFound) {
-			t.Errorf("err = %v, want wrapped ErrJobNotFound", err)
+		got, err := svc.GetAppJobsSummary(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Status != JobsSummaryStatusJobScheduled {
+			t.Errorf("status = %q, want job-scheduled", got.Status)
+		}
+		if got.CurrentJob != current {
+			t.Errorf("currentJob = %+v, want %+v", got.CurrentJob, current)
+		}
+	})
+
+	t.Run("GetAppJobsSummary_processing_processing", func(t *testing.T) {
+		current := &IngestionJob{ID: 1, Status: IngestionJobStatusProcessing}
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return current, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, err := svc.GetAppJobsSummary(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Status != JobsSummaryStatusProcessing {
+			t.Errorf("status = %q, want processing", got.Status)
+		}
+	})
+
+	t.Run("GetAppJobsSummary_lastFailed_noCurrent_error", func(t *testing.T) {
+		previous := &IngestionJob{ID: 99, Status: IngestionJobStatusFailed}
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return previous, nil },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, err := svc.GetAppJobsSummary(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Status != JobsSummaryStatusError {
+			t.Errorf("status = %q, want error", got.Status)
+		}
+		if got.PreviousJob != previous {
+			t.Errorf("previousJob = %+v, want %+v", got.PreviousJob, previous)
+		}
+	})
+
+	t.Run("GetAppJobsSummary_lastCompleted_noCurrent_availableToSchedule", func(t *testing.T) {
+		previous := &IngestionJob{ID: 99, Status: IngestionJobStatusCompleted}
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return previous, nil },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, err := svc.GetAppJobsSummary(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Status != JobsSummaryStatusAvailableToSchedule {
+			t.Errorf("status = %q, want available-to-schedule", got.Status)
+		}
+	})
+
+	t.Run("GetAppJobsSummary_activeQueued_priorFailed_jobScheduled", func(t *testing.T) {
+		current := &IngestionJob{ID: 1, Status: IngestionJobStatusQueued}
+		previous := &IngestionJob{ID: 99, Status: IngestionJobStatusFailed}
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return current, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return previous, nil },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, err := svc.GetAppJobsSummary(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got.Status != JobsSummaryStatusJobScheduled {
+			t.Errorf("status = %q, want job-scheduled (active wins over prior failed)", got.Status)
+		}
+	})
+
+	t.Run("GetAppJobsSummary_activeRepoError_wraps", func(t *testing.T) {
+		boom := errors.New("db down")
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn: func(context.Context, int64) (*IngestionJob, error) { return nil, boom },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		_, err := svc.GetAppJobsSummary(ctx, 7)
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: get app jobs summary") {
+			t.Errorf("err message %q missing 'reviews: get app jobs summary'", err.Error())
+		}
+	})
+
+	t.Run("GetAppJobsSummary_inactiveRepoError_wraps", func(t *testing.T) {
+		boom := errors.New("db down")
+		jobs := &fakeJobsRepo{
+			getActiveByAppIDFn:      func(context.Context, int64) (*IngestionJob, error) { return nil, nil },
+			getMostRecentInactiveFn: func(context.Context, int64) (*IngestionJob, error) { return nil, boom },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		_, err := svc.GetAppJobsSummary(ctx, 7)
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
 		}
 	})
 

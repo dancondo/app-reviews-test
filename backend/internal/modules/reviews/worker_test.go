@@ -27,6 +27,9 @@ func (f *fakeJobsRepoForWorker) GetJobByID(context.Context, int64) (*IngestionJo
 func (f *fakeJobsRepoForWorker) GetActiveJobByAppID(context.Context, int64) (*IngestionJob, error) {
 	return nil, nil
 }
+func (f *fakeJobsRepoForWorker) GetMostRecentInactiveJobByAppID(context.Context, int64) (*IngestionJob, error) {
+	return nil, nil
+}
 func (f *fakeJobsRepoForWorker) HasCompletedJob(context.Context, int64) (bool, error) {
 	return false, nil
 }
@@ -76,7 +79,7 @@ func (f *fakeSvcForWorker) FetchReviewsFromProvider(context.Context, apps.Provid
 func (f *fakeSvcForWorker) EnqueueScan(context.Context, int64, time.Time) (*IngestionJob, bool, error) {
 	return nil, false, nil
 }
-func (f *fakeSvcForWorker) GetJob(context.Context, int64) (*IngestionJob, error) {
+func (f *fakeSvcForWorker) GetAppJobsSummary(context.Context, int64) (*AppJobsSummary, error) {
 	return nil, nil
 }
 func (f *fakeSvcForWorker) ProcessJob(ctx context.Context, job *IngestionJob) error {

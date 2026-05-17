@@ -55,7 +55,7 @@ type ReviewsService interface {
 	CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error)
 	FetchReviewsFromProvider(ctx context.Context, provider apps.Provider, externalAppID string, page int) ([]Review, int, int, error)
 	EnqueueScan(ctx context.Context, appID int64, startAt time.Time) (*IngestionJob, bool, error)
-	GetJob(ctx context.Context, id int64) (*IngestionJob, error)
+	GetAppJobsSummary(ctx context.Context, appID int64) (*AppJobsSummary, error)
 	ProcessJob(ctx context.Context, job *IngestionJob) error
 }
 
@@ -198,14 +198,44 @@ func (s *reviewsService) EnqueueScan(ctx context.Context, appID int64, startAt t
 	return nil, false, fmt.Errorf("reviews: enqueue scan: %w", err)
 }
 
-// GetJob is a thin passthrough so the handler doesn't need to depend on
-// the jobs repository interface directly.
-func (s *reviewsService) GetJob(ctx context.Context, id int64) (*IngestionJob, error) {
-	job, err := s.jobs.GetJobByID(ctx, id)
+// GetAppJobsSummary returns the per-app pipeline rollup the UI renders:
+// the currently active job (if any), the most recent finished job (if any),
+// and a coarse status that classifies the pair. The four status values are:
+//
+//   - "job-scheduled":         active job in queued state.
+//   - "processing":             active job in processing state.
+//   - "error":                  no active job and the last finished job failed.
+//   - "available-to-schedule":  otherwise (no jobs ever, or last finished
+//     job completed / was canceled cleanly).
+func (s *reviewsService) GetAppJobsSummary(ctx context.Context, appID int64) (*AppJobsSummary, error) {
+	current, err := s.jobs.GetActiveJobByAppID(ctx, appID)
 	if err != nil {
-		return nil, fmt.Errorf("reviews: get job: %w", err)
+		return nil, fmt.Errorf("reviews: get app jobs summary: %w", err)
 	}
-	return job, nil
+	previous, err := s.jobs.GetMostRecentInactiveJobByAppID(ctx, appID)
+	if err != nil {
+		return nil, fmt.Errorf("reviews: get app jobs summary: %w", err)
+	}
+	return &AppJobsSummary{
+		Status:      classifyJobsSummary(current, previous),
+		CurrentJob:  current,
+		PreviousJob: previous,
+	}, nil
+}
+
+func classifyJobsSummary(current, previous *IngestionJob) JobsSummaryStatus {
+	if current != nil {
+		switch current.Status {
+		case IngestionJobStatusQueued:
+			return JobsSummaryStatusJobScheduled
+		case IngestionJobStatusProcessing:
+			return JobsSummaryStatusProcessing
+		}
+	}
+	if previous != nil && previous.Status == IngestionJobStatusFailed {
+		return JobsSummaryStatusError
+	}
+	return JobsSummaryStatusAvailableToSchedule
 }
 
 // ProcessJob drains the upstream pages for a claimed job, persisting each

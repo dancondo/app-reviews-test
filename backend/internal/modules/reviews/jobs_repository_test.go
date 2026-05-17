@@ -199,6 +199,71 @@ func TestIngestionJobsRepository(t *testing.T) {
 		assertExpectations(t, mock)
 	})
 
+	t.Run("GetMostRecentInactiveJobByAppID_happy", func(t *testing.T) {
+		repo, mock, cleanup := newTestJobsRepo(t)
+		defer cleanup()
+
+		completed := updatedAt
+		rows := sqlmock.NewRows(jobCols).AddRow(
+			int64(22), int64(7),
+			string(IngestionJobModeFullScan), string(IngestionJobStatusCompleted),
+			int32(5), "ext-99", nil,
+			jobStart, createdAt, updatedAt, updatedAt, completed,
+		)
+		mock.ExpectQuery(queryGetMostRecentInactiveJobByAppID).
+			WithArgs(int64(7)).
+			WillReturnRows(rows)
+
+		got, err := repo.GetMostRecentInactiveJobByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil || got.ID != 22 || got.Status != IngestionJobStatusCompleted {
+			t.Fatalf("got %+v, want job ID=22 status=completed", got)
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetMostRecentInactiveJobByAppID_none", func(t *testing.T) {
+		repo, mock, cleanup := newTestJobsRepo(t)
+		defer cleanup()
+
+		mock.ExpectQuery(queryGetMostRecentInactiveJobByAppID).
+			WithArgs(int64(7)).
+			WillReturnError(sql.ErrNoRows)
+
+		got, err := repo.GetMostRecentInactiveJobByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetMostRecentInactiveJobByAppID_dbError", func(t *testing.T) {
+		repo, mock, cleanup := newTestJobsRepo(t)
+		defer cleanup()
+
+		boom := errors.New("boom")
+		mock.ExpectQuery(queryGetMostRecentInactiveJobByAppID).
+			WithArgs(int64(7)).
+			WillReturnError(boom)
+
+		_, err := repo.GetMostRecentInactiveJobByAppID(ctx, 7)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: jobs: get most recent inactive by app") {
+			t.Errorf("err message %q missing 'reviews: jobs: get most recent inactive by app'", err.Error())
+		}
+		assertExpectations(t, mock)
+	})
+
 	t.Run("HasCompletedJob_true", func(t *testing.T) {
 		repo, mock, cleanup := newTestJobsRepo(t)
 		defer cleanup()
