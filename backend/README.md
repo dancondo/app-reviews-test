@@ -11,8 +11,8 @@ The service is built on Go's standard library only — `net/http` + `http.ServeM
 From the repository root:
 
 ```sh
-# Start Postgres only (Compose publishes it on host port 15432)
-make db
+# Start Postgres (Compose publishes it on host port 15432)
+make setup-infra
 
 # Run the backend on the host (uses :15432 by default)
 make backend
@@ -20,8 +20,6 @@ make backend
 # Sanity check
 curl -s http://localhost:8080/api/health | jq
 ```
-
-Or run the whole stack inside Compose (`make up`).
 
 Environment variables:
 

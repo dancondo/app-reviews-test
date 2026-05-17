@@ -15,7 +15,7 @@ make install    # one-time
 make frontend   # vite dev server on :5173
 ```
 
-The dev server proxies `/api/*` to `http://localhost:8080` (overridable via `VITE_API_PROXY_TARGET`) with **no path rewrite** — the same `/api/...` paths work in dev, in Compose, and in production. The backend must be running (`make backend` or `make up`).
+The dev server proxies `/api/*` to `http://localhost:8080` (overridable via `VITE_API_PROXY_TARGET`) with **no path rewrite** — the same `/api/...` paths work in dev, in Compose, and in production. The backend must be running (`make backend`).
 
 Run the test suite with `npm test` (watch) or `npm test -- --run` (one-shot) from `frontend/`.
 

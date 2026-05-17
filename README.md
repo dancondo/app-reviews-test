@@ -52,22 +52,10 @@ Copy the env file once:
 cp .env.example .env
 ```
 
-Then pick **one** of the two workflows below.
-
-### Option A — Everything in Docker (one command)
+Then run Postgres in Docker and the backend + frontend on the host, so edits hot-reload without rebuilding images:
 
 ```sh
-make up
-```
-
-This runs Postgres (detached), the Go backend, and the Vite dev server inside Compose. Logs for the foreground services stream to your terminal; `Ctrl-C` stops them, and `make down` cleans up.
-
-### Option B — Host dev loop (faster iteration)
-
-Run Postgres in Docker, but the backend and frontend on the host so edits hot-reload without rebuilding images:
-
-```sh
-make db                  # Postgres only, detached on host port 15432
+make setup-infra         # Postgres only, detached on host port 15432
 
 # Terminal 1
 make backend             # go run ./cmd/server on :8080
@@ -100,19 +88,18 @@ If `make backend` is restarted mid-scan, the boot-time reaper picks up the orpha
 
 ## Common commands
 
-| Command         | What it does                                                          |
-| --------------- | --------------------------------------------------------------------- |
-| `make help`     | Print this table from the Makefile itself.                            |
-| `make up`       | Start db (detached) + backend + frontend (foreground) via Compose.    |
-| `make down`     | Stop Compose services.                                                |
-| `make logs`     | Tail Compose logs.                                                    |
-| `make db`       | Start only the Postgres container.                                    |
-| `make backend`  | Run the Go backend on the host (`go run ./cmd/server`).               |
-| `make frontend` | Run the Vite dev server on `:5173`.                                   |
-| `make install`  | `npm install` in `frontend/` (one-time).                              |
-| `make build`    | Build backend + frontend Docker images via Compose.                   |
-| `make tidy`     | `go mod tidy` in `backend/`.                                          |
-| `make clean`    | Stop services **and drop the Postgres volume** (destructive).         |
+| Command            | What it does                                                          |
+| ------------------ | --------------------------------------------------------------------- |
+| `make help`        | Print this table from the Makefile itself.                            |
+| `make setup-infra` | Start the Postgres container (detached) on `:15432`.                  |
+| `make down`        | Stop Compose services.                                                |
+| `make logs`        | Tail Compose logs.                                                    |
+| `make backend`     | Run the Go backend on the host (`go run ./cmd/server`).               |
+| `make frontend`    | Run the Vite dev server on `:5173`.                                   |
+| `make install`     | `npm install` in `frontend/` (one-time).                              |
+| `make build`       | Build backend + frontend Docker images via Compose.                   |
+| `make tidy`        | `go mod tidy` in `backend/`.                                          |
+| `make clean`       | Stop services **and drop the Postgres volume** (destructive).         |
 
 ### Tests and builds (no Makefile target)
 
