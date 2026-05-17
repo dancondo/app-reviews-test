@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/lib/pq"
 )
@@ -16,8 +17,8 @@ var (
 )
 
 const (
-	queryCreateJob = `INSERT INTO ingestion_jobs (app_id, mode)
-     VALUES ($1, $2)
+	queryCreateJob = `INSERT INTO ingestion_jobs (app_id, mode, job_start_time)
+     VALUES ($1, $2, $3)
   RETURNING id, app_id, mode, status,
             last_processed_page, last_processed_review_external_id, error,
             job_start_time, created_at, updated_at, started_at, completed_at`
@@ -91,7 +92,7 @@ RETURNING id, external_id, app_id, author, score, title, body, version,
 // IngestionJobsRepository persists ingestion job rows and the per-page
 // atomic write that advances a job's watermark while inserting reviews.
 type IngestionJobsRepository interface {
-	CreateJob(ctx context.Context, appID int64, mode IngestionJobMode) (*IngestionJob, error)
+	CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
 	GetJobByID(ctx context.Context, id int64) (*IngestionJob, error)
 	GetActiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error)
 	HasCompletedJob(ctx context.Context, appID int64) (bool, error)
@@ -154,8 +155,8 @@ func scanJob(row rowScanner) (*IngestionJob, error) {
 	return &j, nil
 }
 
-func (r *ingestionJobsRepository) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode) (*IngestionJob, error) {
-	job, err := scanJob(r.db.QueryRowContext(ctx, queryCreateJob, appID, mode))
+func (r *ingestionJobsRepository) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
+	job, err := scanJob(r.db.QueryRowContext(ctx, queryCreateJob, appID, mode, startAt))
 	if err != nil {
 		var pqErr *pq.Error
 		if errors.As(err, &pqErr) && pqErr.Code == "23505" && pqErr.Constraint == "uq_ingestion_jobs_active_per_app" {

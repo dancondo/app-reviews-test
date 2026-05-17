@@ -15,11 +15,13 @@ import (
 
 type fakeAppsService struct {
 	getAllFn    func(ctx context.Context, limit, offset int) ([]apps.App, error)
+	getByIDFn   func(ctx context.Context, id int64) (*apps.App, error)
 	getByExtFn  func(ctx context.Context, p apps.Provider, ext string) (*apps.App, error)
 	getBySlugFn func(ctx context.Context, slug string) (*apps.App, error)
 	createFn    func(ctx context.Context, name, ext string, p apps.Provider) (*apps.App, error)
 
 	getAllCall   struct{ limit, offset int }
+	getByIDCall  struct{ id int64 }
 	getByExtCall struct {
 		provider apps.Provider
 		ext      string
@@ -38,6 +40,14 @@ func (f *fakeAppsService) GetAllApps(ctx context.Context, limit, offset int) ([]
 		return []apps.App{}, nil
 	}
 	return f.getAllFn(ctx, limit, offset)
+}
+
+func (f *fakeAppsService) GetAppByID(ctx context.Context, id int64) (*apps.App, error) {
+	f.getByIDCall.id = id
+	if f.getByIDFn == nil {
+		return nil, nil
+	}
+	return f.getByIDFn(ctx, id)
 }
 
 func (f *fakeAppsService) GetAppByExternalID(ctx context.Context, p apps.Provider, ext string) (*apps.App, error) {

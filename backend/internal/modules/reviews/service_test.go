@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -37,6 +38,81 @@ func (f *fakeItunesClient) GetReviews(ctx context.Context, p itunes.GetReviewsPa
 	return f.getFn(ctx, p)
 }
 
+type fakeJobsRepo struct {
+	createJobFn          func(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
+	getJobByIDFn         func(ctx context.Context, id int64) (*IngestionJob, error)
+	getActiveByAppIDFn   func(ctx context.Context, appID int64) (*IngestionJob, error)
+	hasCompletedJobFn    func(ctx context.Context, appID int64) (bool, error)
+	claimNextQueuedJobFn func(ctx context.Context) (*IngestionJob, error)
+	reclaimOrphanedFn    func(ctx context.Context) ([]int64, error)
+	applyPageResultFn    func(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error)
+	markJobCompletedFn   func(ctx context.Context, id int64) error
+	markJobFailedFn      func(ctx context.Context, id int64, errMsg string) error
+}
+
+func (f *fakeJobsRepo) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
+	return f.createJobFn(ctx, appID, mode, startAt)
+}
+func (f *fakeJobsRepo) GetJobByID(ctx context.Context, id int64) (*IngestionJob, error) {
+	return f.getJobByIDFn(ctx, id)
+}
+func (f *fakeJobsRepo) GetActiveJobByAppID(ctx context.Context, appID int64) (*IngestionJob, error) {
+	return f.getActiveByAppIDFn(ctx, appID)
+}
+func (f *fakeJobsRepo) HasCompletedJob(ctx context.Context, appID int64) (bool, error) {
+	return f.hasCompletedJobFn(ctx, appID)
+}
+func (f *fakeJobsRepo) ClaimNextQueuedJob(ctx context.Context) (*IngestionJob, error) {
+	if f.claimNextQueuedJobFn == nil {
+		return nil, nil
+	}
+	return f.claimNextQueuedJobFn(ctx)
+}
+func (f *fakeJobsRepo) ReclaimOrphanedJobs(ctx context.Context) ([]int64, error) {
+	if f.reclaimOrphanedFn == nil {
+		return nil, nil
+	}
+	return f.reclaimOrphanedFn(ctx)
+}
+func (f *fakeJobsRepo) ApplyPageResult(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error) {
+	return f.applyPageResultFn(ctx, jobID, page, lastExtID, inputs)
+}
+func (f *fakeJobsRepo) MarkJobCompleted(ctx context.Context, id int64) error {
+	if f.markJobCompletedFn == nil {
+		return nil
+	}
+	return f.markJobCompletedFn(ctx, id)
+}
+func (f *fakeJobsRepo) MarkJobFailed(ctx context.Context, id int64, errMsg string) error {
+	if f.markJobFailedFn == nil {
+		return nil
+	}
+	return f.markJobFailedFn(ctx, id, errMsg)
+}
+
+type fakeAppsService struct {
+	getByIDFn func(ctx context.Context, id int64) (*apps.App, error)
+}
+
+func (f *fakeAppsService) GetAllApps(context.Context, int, int) ([]apps.App, error) {
+	return nil, nil
+}
+func (f *fakeAppsService) GetAppByID(ctx context.Context, id int64) (*apps.App, error) {
+	if f.getByIDFn == nil {
+		return nil, nil
+	}
+	return f.getByIDFn(ctx, id)
+}
+func (f *fakeAppsService) GetAppByExternalID(context.Context, apps.Provider, string) (*apps.App, error) {
+	return nil, nil
+}
+func (f *fakeAppsService) GetAppBySlug(context.Context, string) (*apps.App, error) {
+	return nil, nil
+}
+func (f *fakeAppsService) CreateApp(context.Context, string, string, apps.Provider) (*apps.App, error) {
+	return nil, nil
+}
+
 func newTestService(t *testing.T, fake *fakeReviewsRepository, fixedNow time.Time) *reviewsService {
 	t.Helper()
 	return &reviewsService{
@@ -50,6 +126,33 @@ func newTestServiceWithClient(t *testing.T, fake *fakeReviewsRepository, client 
 	return &reviewsService{
 		repository:   fake,
 		itunesClient: client,
+		now:          func() time.Time { return fixedNow },
+	}
+}
+
+func newTestServiceWithJobs(t *testing.T, jobs IngestionJobsRepository, client itunes.Client, fixedNow time.Time) *reviewsService {
+	t.Helper()
+	return &reviewsService{
+		repository:   &fakeReviewsRepository{},
+		itunesClient: client,
+		jobs:         jobs,
+		now:          func() time.Time { return fixedNow },
+	}
+}
+
+func newTestServiceWithJobsAndApps(
+	t *testing.T,
+	jobs IngestionJobsRepository,
+	appsSvc apps.AppsService,
+	client itunes.Client,
+	fixedNow time.Time,
+) *reviewsService {
+	t.Helper()
+	return &reviewsService{
+		repository:   &fakeReviewsRepository{},
+		itunesClient: client,
+		jobs:         jobs,
+		apps:         appsSvc,
 		now:          func() time.Time { return fixedNow },
 	}
 }
@@ -123,7 +226,6 @@ func TestReviewsService(t *testing.T) {
 	})
 
 	t.Run("GetRecentReviewsByAppID_invalidRange", func(t *testing.T) {
-		// getFn left nil — would panic if invoked, which is the assertion.
 		fake := &fakeReviewsRepository{}
 		svc := newTestService(t, fake, fixedNow)
 
@@ -372,4 +474,503 @@ func TestReviewsService(t *testing.T) {
 			t.Errorf("err = %v, want parse updated error", err)
 		}
 	})
+
+	t.Run("EnqueueScan_firstTime_picksFullScan", func(t *testing.T) {
+		startAt := fixedNow.Add(15 * time.Minute)
+		var gotMode IngestionJobMode
+		var gotStartAt time.Time
+		want := &IngestionJob{ID: 42, AppID: 7, Mode: IngestionJobModeFullScan, JobStartTime: startAt}
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return false, nil },
+			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
+				gotMode = mode
+				gotStartAt = startAt
+				return want, nil
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, already, err := svc.EnqueueScan(ctx, 7, startAt)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotMode != IngestionJobModeFullScan {
+			t.Errorf("createJob mode = %q, want full_scan", gotMode)
+		}
+		if !gotStartAt.Equal(startAt) {
+			t.Errorf("createJob startAt = %v, want %v", gotStartAt, startAt)
+		}
+		if got != want || already {
+			t.Errorf("got=(%+v, %t), want=(%+v, false)", got, already, want)
+		}
+	})
+
+	t.Run("EnqueueScan_subsequent_picksMostRecent", func(t *testing.T) {
+		startAt := fixedNow
+		var gotMode IngestionJobMode
+		want := &IngestionJob{ID: 43, AppID: 7, Mode: IngestionJobModeMostRecent, JobStartTime: startAt}
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
+			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, _ time.Time) (*IngestionJob, error) {
+				gotMode = mode
+				return want, nil
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, already, err := svc.EnqueueScan(ctx, 7, startAt)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotMode != IngestionJobModeMostRecent {
+			t.Errorf("createJob mode = %q, want most_recent", gotMode)
+		}
+		if got != want || already {
+			t.Errorf("got=(%+v, %t), want=(%+v, false)", got, already, want)
+		}
+	})
+
+	t.Run("EnqueueScan_activeExists_returnsExistingNoOp", func(t *testing.T) {
+		existing := &IngestionJob{ID: 99, AppID: 7, Status: IngestionJobStatusProcessing}
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
+			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time) (*IngestionJob, error) {
+				return nil, ErrActiveJobExists
+			},
+			getActiveByAppIDFn: func(context.Context, int64) (*IngestionJob, error) {
+				return existing, nil
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, already, err := svc.EnqueueScan(ctx, 7, fixedNow)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != existing || !already {
+			t.Errorf("got=(%+v, %t), want=(%+v, true)", got, already, existing)
+		}
+	})
+
+	t.Run("EnqueueScan_activeExists_butVanishedRace_returnsSentinel", func(t *testing.T) {
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return false, nil },
+			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time) (*IngestionJob, error) {
+				return nil, ErrActiveJobExists
+			},
+			getActiveByAppIDFn: func(context.Context, int64) (*IngestionJob, error) {
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, already, err := svc.EnqueueScan(ctx, 7, fixedNow)
+		if !errors.Is(err, ErrActiveJobExists) {
+			t.Errorf("err = %v, want ErrActiveJobExists", err)
+		}
+		if got != nil || !already {
+			t.Errorf("got=(%+v, %t), want=(nil, true)", got, already)
+		}
+	})
+
+	t.Run("EnqueueScan_repoError_wraps", func(t *testing.T) {
+		boom := errors.New("db down")
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return false, boom },
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		_, _, err := svc.EnqueueScan(ctx, 7, fixedNow)
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: enqueue scan") {
+			t.Errorf("err message %q missing 'reviews: enqueue scan'", err.Error())
+		}
+	})
+
+	t.Run("GetJob_passesThrough", func(t *testing.T) {
+		want := &IngestionJob{ID: 11}
+		jobs := &fakeJobsRepo{
+			getJobByIDFn: func(_ context.Context, id int64) (*IngestionJob, error) {
+				if id != 11 {
+					t.Errorf("id = %d, want 11", id)
+				}
+				return want, nil
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		got, err := svc.GetJob(ctx, 11)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != want {
+			t.Errorf("got = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("GetJob_notFound_preservesSentinel", func(t *testing.T) {
+		jobs := &fakeJobsRepo{
+			getJobByIDFn: func(context.Context, int64) (*IngestionJob, error) {
+				return nil, ErrJobNotFound
+			},
+		}
+		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+
+		_, err := svc.GetJob(ctx, 404)
+		if !errors.Is(err, ErrJobNotFound) {
+			t.Errorf("err = %v, want wrapped ErrJobNotFound", err)
+		}
+	})
+
+	// ----- ProcessJob -----
+
+	pageReview := func(extID string, score int) Review {
+		return Review{
+			ExternalID: extID,
+			Author:     "Alice",
+			Score:      score,
+			Title:      "t",
+			Body:       "b",
+			Version:    "1",
+			RawPayload: "{}",
+			ReviewedAt: fixedNow,
+		}
+	}
+
+	feedFromReviews := func(reviews []Review, nextPage *int) *itunes.ReviewFeed {
+		raws := make([]itunes.RawReview, 0, len(reviews))
+		for _, r := range reviews {
+			raws = append(raws, itunes.RawReview{
+				ID:      itunes.Labeled{Label: r.ExternalID},
+				Author:  itunes.ReviewAuthor{Name: itunes.Labeled{Label: r.Author}},
+				Rating:  itunes.Labeled{Label: strconv.Itoa(r.Score)},
+				Title:   itunes.Labeled{Label: r.Title},
+				Content: itunes.Labeled{Label: r.Body},
+				Version: itunes.Labeled{Label: r.Version},
+				Updated: itunes.Labeled{Label: r.ReviewedAt.Format(time.RFC3339)},
+			})
+		}
+		return &itunes.ReviewFeed{Reviews: raws, NextPage: nextPage}
+	}
+
+	appleAppsSvc := func() *fakeAppsService {
+		return &fakeAppsService{
+			getByIDFn: func(_ context.Context, id int64) (*apps.App, error) {
+				return &apps.App{ID: id, Provider: apps.ProviderApple, ExternalID: "ext-app-1"}, nil
+			},
+		}
+	}
+
+	t.Run("ProcessJob_mostRecent_terminatesOnWatermark", func(t *testing.T) {
+		page1 := []Review{
+			pageReview("a", 5),
+			pageReview("b", 4),
+			pageReview("c", 3), // watermark — should NOT be inserted
+			pageReview("d", 2),
+		}
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				if p.Page != 1 {
+					t.Errorf("page = %d, want 1 (should not fetch beyond watermark page)", p.Page)
+				}
+				return feedFromReviews(page1, intPtr(2)), nil
+			},
+		}
+
+		var applyCalls int
+		var gotInputs []CreateReviewInput
+		var gotPage int
+		var gotLastExt string
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(_ context.Context, jobID int64, page int, lastExt string, inputs []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				gotPage = page
+				gotLastExt = lastExt
+				gotInputs = inputs
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeMostRecent, LastProcessedReviewExternalID: "c"}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if fetchCalls != 1 {
+			t.Errorf("fetch calls = %d, want 1", fetchCalls)
+		}
+		if applyCalls != 1 {
+			t.Errorf("apply calls = %d, want 1", applyCalls)
+		}
+		if gotPage != 1 || gotLastExt != "b" {
+			t.Errorf("applyPageResult got page=%d lastExt=%q, want 1/b", gotPage, gotLastExt)
+		}
+		if len(gotInputs) != 2 || gotInputs[0].ExternalID != "a" || gotInputs[1].ExternalID != "b" {
+			t.Errorf("inserted inputs = %+v, want [a, b]", gotInputs)
+		}
+		for _, in := range gotInputs {
+			if in.AppID != 7 {
+				t.Errorf("input AppID = %d, want 7", in.AppID)
+			}
+		}
+	})
+
+	t.Run("ProcessJob_mostRecent_noWatermarkOnPage_continues", func(t *testing.T) {
+		page1 := []Review{pageReview("a", 5), pageReview("b", 4)}
+		page2 := []Review{pageReview("c", 3), pageReview("watermark", 2), pageReview("e", 1)}
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				switch p.Page {
+				case 1:
+					return feedFromReviews(page1, intPtr(2)), nil
+				case 2:
+					return feedFromReviews(page2, intPtr(3)), nil
+				default:
+					t.Errorf("unexpected page %d", p.Page)
+					return nil, nil
+				}
+			},
+		}
+
+		var applyCalls int
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(_ context.Context, jobID int64, page int, lastExt string, inputs []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				switch applyCalls {
+				case 1:
+					if page != 1 || lastExt != "b" || len(inputs) != 2 {
+						t.Errorf("apply 1: page=%d lastExt=%q n=%d, want 1/b/2", page, lastExt, len(inputs))
+					}
+				case 2:
+					if page != 2 || lastExt != "c" || len(inputs) != 1 || inputs[0].ExternalID != "c" {
+						t.Errorf("apply 2: page=%d lastExt=%q inputs=%+v, want 2/c/[c]", page, lastExt, inputs)
+					}
+				}
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeMostRecent, LastProcessedReviewExternalID: "watermark"}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if fetchCalls != 2 {
+			t.Errorf("fetch calls = %d, want 2", fetchCalls)
+		}
+		if applyCalls != 2 {
+			t.Errorf("apply calls = %d, want 2", applyCalls)
+		}
+	})
+
+	t.Run("ProcessJob_fullScan_walksUntilNextPageZero", func(t *testing.T) {
+		page1 := []Review{pageReview("a", 5)}
+		page2 := []Review{pageReview("b", 4)}
+		page3 := []Review{pageReview("c", 3)}
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				switch p.Page {
+				case 1:
+					return feedFromReviews(page1, intPtr(2)), nil
+				case 2:
+					return feedFromReviews(page2, intPtr(3)), nil
+				case 3:
+					return feedFromReviews(page3, nil), nil // nextPage=0
+				default:
+					t.Errorf("unexpected page %d", p.Page)
+					return nil, nil
+				}
+			},
+		}
+
+		var applyCalls int
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(_ context.Context, jobID int64, page int, lastExt string, inputs []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if fetchCalls != 3 || applyCalls != 3 {
+			t.Errorf("fetch=%d apply=%d, want 3/3", fetchCalls, applyCalls)
+		}
+	})
+
+	t.Run("ProcessJob_emptyPage_terminates", func(t *testing.T) {
+		var applyCalls int
+		client := &fakeItunesClient{
+			getFn: func(context.Context, itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				return &itunes.ReviewFeed{Reviews: nil}, nil
+			},
+		}
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				applyCalls++
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		if err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if applyCalls != 0 {
+			t.Errorf("apply calls = %d, want 0", applyCalls)
+		}
+	})
+
+	t.Run("ProcessJob_resumesFromLastProcessedPage", func(t *testing.T) {
+		var firstPageFetched int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				if firstPageFetched == 0 {
+					firstPageFetched = p.Page
+				}
+				return feedFromReviews([]Review{pageReview("x", 5)}, nil), nil
+			},
+		}
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		job := &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan, LastProcessedPage: 4}
+		if err := svc.ProcessJob(ctx, job); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if firstPageFetched != 4 {
+			t.Errorf("first fetched page = %d, want 4", firstPageFetched)
+		}
+	})
+
+	t.Run("ProcessJob_repositoryError_propagates", func(t *testing.T) {
+		client := &fakeItunesClient{
+			getFn: func(context.Context, itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				return feedFromReviews([]Review{pageReview("a", 5)}, nil), nil
+			},
+		}
+		boom := errors.New("apply down")
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				return nil, boom
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan})
+		if !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: process job 11: apply page 1") {
+			t.Errorf("err message %q missing 'reviews: process job 11: apply page 1'", err.Error())
+		}
+	})
+
+	t.Run("ProcessJob_providerError_propagates", func(t *testing.T) {
+		boom := &itunes.HTTPError{Status: 500, Body: "boom"}
+		client := &fakeItunesClient{
+			getFn: func(context.Context, itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				return nil, boom
+			},
+		}
+		jobs := &fakeJobsRepo{}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan})
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !strings.Contains(err.Error(), "reviews: process job 11: fetch page 1") {
+			t.Errorf("err message %q missing 'reviews: process job 11: fetch page 1'", err.Error())
+		}
+	})
+
+	t.Run("ProcessJob_unknownMode_errors", func(t *testing.T) {
+		client := &fakeItunesClient{
+			getFn: func(context.Context, itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				return feedFromReviews([]Review{pageReview("a", 5)}, nil), nil
+			},
+		}
+		jobs := &fakeJobsRepo{}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobMode("garbage")})
+		if err == nil || !strings.Contains(err.Error(), "garbage") {
+			t.Errorf("err = %v, want message containing 'garbage'", err)
+		}
+	})
+
+	t.Run("ProcessJob_appLookupError_propagates", func(t *testing.T) {
+		boom := errors.New("apps down")
+		jobs := &fakeJobsRepo{}
+		appsSvc := &fakeAppsService{
+			getByIDFn: func(context.Context, int64) (*apps.App, error) { return nil, boom },
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appsSvc, &fakeItunesClient{}, fixedNow)
+
+		err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan})
+		if !errors.Is(err, boom) {
+			t.Fatalf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: process job 11") {
+			t.Errorf("err message %q missing 'reviews: process job 11'", err.Error())
+		}
+	})
+
+	t.Run("ProcessJob_appMissing_returnsErrAppNotFound", func(t *testing.T) {
+		jobs := &fakeJobsRepo{}
+		appsSvc := &fakeAppsService{
+			getByIDFn: func(context.Context, int64) (*apps.App, error) { return nil, nil },
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appsSvc, &fakeItunesClient{}, fixedNow)
+
+		err := svc.ProcessJob(ctx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan})
+		if !errors.Is(err, ErrAppNotFound) {
+			t.Errorf("err = %v, want errors.Is ErrAppNotFound", err)
+		}
+	})
+
+	t.Run("ProcessJob_contextCanceled_returnsCtxError", func(t *testing.T) {
+		cancelCtx, cancel := context.WithCancel(ctx)
+		var fetchCalls int
+		client := &fakeItunesClient{
+			getFn: func(_ context.Context, p itunes.GetReviewsParams) (*itunes.ReviewFeed, error) {
+				fetchCalls++
+				// Cancel after the first fetch so the second iteration's
+				// ctx.Err() check trips before fetching page 2.
+				cancel()
+				return feedFromReviews([]Review{pageReview("a", 5)}, intPtr(2)), nil
+			},
+		}
+		jobs := &fakeJobsRepo{
+			applyPageResultFn: func(context.Context, int64, int, string, []CreateReviewInput) ([]Review, error) {
+				return nil, nil
+			},
+		}
+		svc := newTestServiceWithJobsAndApps(t, jobs, appleAppsSvc(), client, fixedNow)
+
+		err := svc.ProcessJob(cancelCtx, &IngestionJob{ID: 11, AppID: 7, Mode: IngestionJobModeFullScan})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want wrapped context.Canceled", err)
+		}
+		if fetchCalls != 1 {
+			t.Errorf("fetch calls = %d, want 1 (loop should exit before second fetch)", fetchCalls)
+		}
+	})
 }
+

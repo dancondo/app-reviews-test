@@ -44,10 +44,10 @@ func TestIngestionJobsRepository(t *testing.T) {
 			jobStart, createdAt, updatedAt, nil, nil,
 		)
 		mock.ExpectQuery(queryCreateJob).
-			WithArgs(int64(7), IngestionJobModeFullScan).
+			WithArgs(int64(7), IngestionJobModeFullScan, jobStart).
 			WillReturnRows(rows)
 
-		got, err := repo.CreateJob(ctx, 7, IngestionJobModeFullScan)
+		got, err := repo.CreateJob(ctx, 7, IngestionJobModeFullScan, jobStart)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -74,10 +74,10 @@ func TestIngestionJobsRepository(t *testing.T) {
 		defer cleanup()
 
 		mock.ExpectQuery(queryCreateJob).
-			WithArgs(int64(7), IngestionJobModeMostRecent).
+			WithArgs(int64(7), IngestionJobModeMostRecent, jobStart).
 			WillReturnError(&pq.Error{Code: "23505", Constraint: "uq_ingestion_jobs_active_per_app"})
 
-		_, err := repo.CreateJob(ctx, 7, IngestionJobModeMostRecent)
+		_, err := repo.CreateJob(ctx, 7, IngestionJobModeMostRecent, jobStart)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -92,10 +92,10 @@ func TestIngestionJobsRepository(t *testing.T) {
 		defer cleanup()
 
 		mock.ExpectQuery(queryCreateJob).
-			WithArgs(int64(7), IngestionJobModeFullScan).
+			WithArgs(int64(7), IngestionJobModeFullScan, jobStart).
 			WillReturnError(&pq.Error{Code: "23503", Constraint: "fk_ingestion_jobs_app"})
 
-		_, err := repo.CreateJob(ctx, 7, IngestionJobModeFullScan)
+		_, err := repo.CreateJob(ctx, 7, IngestionJobModeFullScan, jobStart)
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
