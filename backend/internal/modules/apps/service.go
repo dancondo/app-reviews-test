@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var ErrInvalidProvider = errors.New("apps: invalid provider")
@@ -46,11 +47,38 @@ func (s *appsService) GetAppBySlug(ctx context.Context, slug string) (*App, erro
 	return s.repository.GetAppBySlug(ctx, slug)
 }
 
-// CreateApp generates the slug as "{provider}-{externalId}" and persists.
+// CreateApp generates the slug as "{provider}-{externalId}-{slugifyName(name)}"
+// and persists. If the name has no ASCII alphanumerics, the trailing segment is
+// omitted and the slug falls back to "{provider}-{externalId}".
 func (s *appsService) CreateApp(ctx context.Context, name, externalID string, provider Provider) (*App, error) {
 	if !provider.valid() {
 		return nil, ErrInvalidProvider
 	}
 	slug := fmt.Sprintf("%s-%s", provider, externalID)
+	if nameSlug := slugifyName(name); nameSlug != "" {
+		slug = slug + "-" + nameSlug
+	}
 	return s.repository.CreateApp(ctx, name, externalID, provider, slug)
+}
+
+// slugifyName converts a display name into a URL-safe slug segment: lowercased
+// ASCII alphanumerics are kept, everything else (whitespace, punctuation, non-ASCII)
+// becomes a dash, repeats are collapsed, and edge dashes are trimmed. Returns the
+// empty string when the input contains no ASCII alphanumerics.
+func slugifyName(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	lastDash := true
+	for _, r := range strings.ToLower(name) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastDash = false
+			continue
+		}
+		if !lastDash {
+			b.WriteByte('-')
+			lastDash = true
+		}
+	}
+	return strings.TrimRight(b.String(), "-")
 }

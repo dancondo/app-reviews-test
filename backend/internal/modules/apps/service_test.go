@@ -95,7 +95,7 @@ func TestAppsService(t *testing.T) {
 	t.Run("CreateApp_generatesSlug", func(t *testing.T) {
 		svc, mock := newTestService(t)
 
-		want := &App{ID: 42, Slug: "apple-389801252", Name: "Instagram", Provider: ProviderApple, ExternalID: "389801252"}
+		want := &App{ID: 42, Slug: "apple-389801252-instagram", Name: "Instagram", Provider: ProviderApple, ExternalID: "389801252"}
 		mock.createFn = func(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error) {
 			return want, nil
 		}
@@ -107,8 +107,8 @@ func TestAppsService(t *testing.T) {
 		if got != want {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
-		if mock.createCall.slug != "apple-389801252" {
-			t.Errorf("slug = %q, want %q", mock.createCall.slug, "apple-389801252")
+		if mock.createCall.slug != "apple-389801252-instagram" {
+			t.Errorf("slug = %q, want %q", mock.createCall.slug, "apple-389801252-instagram")
 		}
 		if mock.createCall.name != "Instagram" {
 			t.Errorf("name = %q, want %q", mock.createCall.name, "Instagram")
@@ -120,6 +120,33 @@ func TestAppsService(t *testing.T) {
 			t.Errorf("provider = %q, want %q", mock.createCall.provider, ProviderApple)
 		}
 	})
+
+	slugCases := []struct {
+		subtest string
+		name    string
+		want    string
+	}{
+		{"CreateApp_slugLowercasesAndDashesSpaces", "Hello World", "apple-1-hello-world"},
+		{"CreateApp_slugStripsPunctuation", "Foo & Bar!", "apple-1-foo-bar"},
+		{"CreateApp_slugCollapsesAndTrimsDashes", "  --Foo  --  Bar--  ", "apple-1-foo-bar"},
+		{"CreateApp_slugFallsBackWhenNameUnslugifiable", "!!!", "apple-1"},
+		{"CreateApp_slugStripsNonASCII", "Café 📱", "apple-1-caf"},
+	}
+	for _, tc := range slugCases {
+		t.Run(tc.subtest, func(t *testing.T) {
+			svc, mock := newTestService(t)
+			mock.createFn = func(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error) {
+				return &App{Slug: slug, Name: name, Provider: provider, ExternalID: externalID}, nil
+			}
+
+			if _, err := svc.CreateApp(ctx, tc.name, "1", ProviderApple); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if mock.createCall.slug != tc.want {
+				t.Errorf("slug = %q, want %q", mock.createCall.slug, tc.want)
+			}
+		})
+	}
 
 	t.Run("CreateApp_invalidProvider", func(t *testing.T) {
 		svc, mock := newTestService(t)
