@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ApiError } from "../../../providers/api";
+import { Button } from "../../../shared/components/Button";
 import { Modal } from "../../../shared/components/Modal";
 import { useCreateApp } from "../hooks";
 import type { App, Provider } from "../types";
@@ -86,20 +87,12 @@ export function CreateAppModal({ open, onClose, onCreated }: CreateAppModalProps
         )}
 
         <div className="flex justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded px-3 py-2 text-ink hover:bg-ink/5"
-          >
+          <Button variant="ghost" onClick={onClose}>
             Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            className="rounded bg-primary px-4 py-2 text-light hover:opacity-90 disabled:opacity-50"
-          >
+          </Button>
+          <Button type="submit" disabled={!canSubmit}>
             {loading ? "Creating…" : "Create"}
-          </button>
+          </Button>
         </div>
       </form>
     </Modal>
