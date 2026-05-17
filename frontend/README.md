@@ -17,6 +17,8 @@ make frontend   # vite dev server on :5173
 
 The dev server proxies `/api/*` to `http://localhost:8080` (overridable via `VITE_API_PROXY_TARGET`) with **no path rewrite** — the same `/api/...` paths work in dev, in Compose, and in production. The backend must be running (`make backend` or `make up`).
 
+Run the test suite with `npm test` (watch) or `npm test -- --run` (one-shot) from `frontend/`.
+
 ---
 
 ## Stack
@@ -30,6 +32,7 @@ The dev server proxies `/api/*` to `http://localhost:8080` (overridable via `VIT
 | Styling      | Tailwind CSS 3 with custom design tokens. `index.css` is three `@tailwind` directives.                  |
 | HTTP         | Bare `fetch` wrapped in a 50-line `providers/api.ts`. Real-time updates use `EventSource` directly.     |
 | State        | Local component state + custom hooks. No Redux / Zustand / Context.                                     |
+| Testing      | Vitest + jsdom + `@testing-library/react`. Hooks tested via `renderHook`; `EventSource` mocked.         |
 
 ---
 
@@ -64,6 +67,7 @@ src/
 │   ├── apps/
 │   │   ├── api.ts                    # listApps, createApp, getAppBySlug
 │   │   ├── hooks.ts                  # useApps, useAppBySlug, useCreateApp
+│   │   ├── hooks.test.ts             # vitest coverage for the three hooks above
 │   │   ├── types.ts                  # App, Provider, ListAppsResponse, ...
 │   │   └── components/
 │   │       ├── AppList.tsx           # list + pagination + Create modal trigger
@@ -72,6 +76,7 @@ src/
 │   └── reviews/
 │       ├── api.ts                    # listReviews, enqueueReviewJob
 │       ├── hooks.ts                  # useReviews, useReviewsJobSummary (SSE), useEnqueueReviewJob
+│       ├── hooks.test.ts             # vitest coverage incl. MockEventSource lifecycle
 │       ├── types.ts                  # Review, IngestionJob, AppJobsSummary, ...
 │       └── components/
 │           ├── ReviewsList.tsx       # range dropdown + reload + list
@@ -80,6 +85,8 @@ src/
 │   ├── Button.tsx                    # primary | ghost | outline; sm | md
 │   ├── Modal.tsx                     # portal, backdrop, Esc-to-close
 │   └── Pagination.tsx
+├── test/
+│   └── setup.ts                      # MockEventSource global for hook tests
 └── index.css                         # @tailwind base; components; utilities;
 ```
 
@@ -193,20 +200,18 @@ Zero runtime, predictable bundle size, design tokens centralized in one file. Th
 
 Out of scope for the challenge.
 
-### Owned testing gap
+### Testing — what's covered, what isn't
 
-**There is no Vitest / React Testing Library setup, and no frontend tests.** The challenge rubric calls out testing as a bonus and the backend has solid coverage; the frontend gap is a deliberate scope cut to stay inside the 2-3 h budget the challenge specifies. The risk it accepts: regressions in the SSE handler or the range-change behavior wouldn't be caught automatically.
+**Hooks: 21 cases across the 6 data-fetching hooks** in `features/apps/hooks.ts` and `features/reviews/hooks.ts`. Each test file mocks its sibling `./api` module via `vi.mock` so assertions stay on hook behavior — loading transitions, error capture, refetch on param change, mutation re-throw — not on URL shapes. For the SSE hook, `src/test/setup.ts` installs a `MockEventSource` on `globalThis`, exposing the latest instance to tests so they can fire `onmessage` (valid JSON, malformed JSON), fire `onerror`, and assert `.close()` runs on both slug change and unmount. Co-located as `hooks.test.ts` next to each hook file; run with `npm test`.
 
-The order tests would land in:
+Still on the backlog — chosen for the same risk-per-LOC reasoning, in order:
 
-1. **`useReviewsJobSummary`** — most behavior risk per LOC. Mock `EventSource`, assert state updates on `onmessage`, error transition on `onerror`, and `es.close()` on unmount and on `slug` change.
-2. **`ReviewCard` + `Score`** — pure render. Assert title / author / version / formatted date / body render; star count matches `score`; `aria-label` reads `"N out of 5"`.
-3. **`ReviewsList`** — integration-ish. Changing the range dropdown refires the fetch hook; empty / loading / error branches each render the expected copy.
-4. **`providers/api.ts`** — `ApiError` carries `status` and parsed `body`; non-JSON error responses don't crash.
+1. **`ReviewCard` + `Score`** — pure render. Assert title / author / version / formatted date / body render; star count matches `score`; `aria-label` reads `"N out of 5"`.
+2. **`ReviewsList`** — integration-ish. Changing the range dropdown refires the fetch hook; empty / loading / error branches each render the expected copy.
+3. **`providers/api.ts`** — `ApiError` carries `status` and parsed `body`; non-JSON error responses don't crash.
 
 ### What would land next
 
-- Vitest + React Testing Library, starting with the four tests above.
 - Optimistic banner update when the user clicks "Enqueue scan" — currently the banner waits for the SSE round-trip before flipping to `job-scheduled`.
 - A toast/notification primitive for create-app and enqueue-job success/failure.
 - An app-level `ErrorBoundary` so a hook throwing doesn't take the whole UI down.
