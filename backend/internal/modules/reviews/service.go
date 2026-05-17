@@ -57,6 +57,7 @@ type ReviewsService interface {
 	FetchReviewsFromProvider(ctx context.Context, provider apps.Provider, externalAppID string, page int) ([]Review, int, int, error)
 	EnqueueScan(ctx context.Context, appID int64, startAt time.Time) (*IngestionJob, bool, error)
 	GetAppJobsSummary(ctx context.Context, appID int64) (*AppJobsSummary, error)
+	CountReviewsByAppID(ctx context.Context, appID int64) (int64, error)
 	ProcessJob(ctx context.Context, job *IngestionJob) error
 }
 
@@ -228,6 +229,13 @@ func (s *reviewsService) GetAppJobsSummary(ctx context.Context, appID int64) (*A
 		CurrentJob:  current,
 		PreviousJob: previous,
 	}, nil
+}
+
+// CountReviewsByAppID is a thin passthrough to the repository. The SSE
+// jobs-summary handler uses it to anchor a per-connection baseline and
+// detect when the live count has moved past it.
+func (s *reviewsService) CountReviewsByAppID(ctx context.Context, appID int64) (int64, error) {
+	return s.repository.CountReviewsByAppID(ctx, appID)
 }
 
 func classifyJobsSummary(current, previous *IngestionJob) JobsSummaryStatus {

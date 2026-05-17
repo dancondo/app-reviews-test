@@ -82,6 +82,9 @@ func (f *fakeSvcForWorker) EnqueueScan(context.Context, int64, time.Time) (*Inge
 func (f *fakeSvcForWorker) GetAppJobsSummary(context.Context, int64) (*AppJobsSummary, error) {
 	return nil, nil
 }
+func (f *fakeSvcForWorker) CountReviewsByAppID(context.Context, int64) (int64, error) {
+	return 0, nil
+}
 func (f *fakeSvcForWorker) ProcessJob(ctx context.Context, job *IngestionJob) error {
 	f.calls = append(f.calls, job)
 	if f.processFn == nil {

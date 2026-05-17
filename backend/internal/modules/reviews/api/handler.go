@@ -74,10 +74,17 @@ func (h *Handler) EnqueueScan(w http.ResponseWriter, r *http.Request) {
 
 // StreamAppJobsSummary handles GET /api/apps/{slug}/reviews/jobs as a
 // Server-Sent Events stream. The first event carries the current rollup;
-// subsequent `data:` frames are emitted only when the rollup payload
-// changes, with `: keepalive` comment frames in between to keep proxies
-// from closing the idle connection. The stream ends when the client
-// disconnects (r.Context() is canceled).
+// subsequent `data:` frames are emitted only when the payload changes, with
+// `: keepalive` comment frames in between to keep proxies from closing the
+// idle connection. The stream ends when the client disconnects
+// (r.Context() is canceled).
+//
+// The response includes a `hasNewReviews` boolean that compares the live
+// review count against a baseline captured when this SSE connection opened.
+// The baseline is per-stream and in-memory: a fresh EventSource (including
+// after a browser refresh or an auto-reconnect) starts with the current
+// count, so the flag only flips true when reviews land *while the user is
+// watching*.
 func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 	slug := r.PathValue("slug")
 
@@ -97,14 +104,30 @@ func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
+	baselineCount, err := h.reviewsService.CountReviewsByAppID(r.Context(), app.ID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "get jobs summary")
+		writeError(w, http.StatusInternalServerError, "count reviews")
 		return
 	}
-	last, err := json.Marshal(toAppJobsSummaryResponse(summary))
+
+	emit := func() ([]byte, error) {
+		summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
+		if err != nil {
+			return nil, err
+		}
+		current, err := h.reviewsService.CountReviewsByAppID(r.Context(), app.ID)
+		if err != nil {
+			log.Printf("reviews stream: count by app: %v", err)
+			current = baselineCount // → hasNewReviews stays false
+		}
+		resp := toAppJobsSummaryResponse(summary)
+		resp.HasNewReviews = hasNewReviewsFromCounts(summary, baselineCount, current)
+		return json.Marshal(resp)
+	}
+
+	last, err := emit()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "encode summary")
+		writeError(w, http.StatusInternalServerError, "get jobs summary")
 		return
 	}
 
@@ -128,17 +151,12 @@ func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-poll.C:
-			summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
+			next, err := emit()
 			if err != nil {
 				if r.Context().Err() != nil {
 					return
 				}
-				log.Printf("reviews stream: get summary: %v", err)
-				continue
-			}
-			next, err := json.Marshal(toAppJobsSummaryResponse(summary))
-			if err != nil {
-				log.Printf("reviews stream: marshal summary: %v", err)
+				log.Printf("reviews stream: emit: %v", err)
 				continue
 			}
 			if bytes.Equal(next, last) {

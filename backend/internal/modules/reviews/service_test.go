@@ -16,6 +16,7 @@ import (
 type fakeReviewsRepository struct {
 	getFn                     func(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
 	getMostRecentExternalIDFn func(ctx context.Context, appID int64) (string, error)
+	countByAppFn              func(ctx context.Context, appID int64) (int64, error)
 	createFn                  func(ctx context.Context, in CreateReviewInput) (*Review, error)
 }
 
@@ -32,6 +33,15 @@ func (f *fakeReviewsRepository) GetMostRecentReviewExternalIDByAppID(
 		return "", nil
 	}
 	return f.getMostRecentExternalIDFn(ctx, appID)
+}
+
+func (f *fakeReviewsRepository) CountReviewsByAppID(
+	ctx context.Context, appID int64,
+) (int64, error) {
+	if f.countByAppFn == nil {
+		return 0, nil
+	}
+	return f.countByAppFn(ctx, appID)
 }
 
 func (f *fakeReviewsRepository) CreateReview(
@@ -830,6 +840,41 @@ func TestReviewsService(t *testing.T) {
 		_, err := svc.GetAppJobsSummary(ctx, 7)
 		if !errors.Is(err, boom) {
 			t.Errorf("err = %v, want wrapped boom", err)
+		}
+	})
+
+	t.Run("CountReviewsByAppID_delegatesToRepository", func(t *testing.T) {
+		var calledWith int64
+		fake := &fakeReviewsRepository{
+			countByAppFn: func(_ context.Context, appID int64) (int64, error) {
+				calledWith = appID
+				return 42, nil
+			},
+		}
+		svc := newTestService(t, fake, fixedNow)
+
+		got, err := svc.CountReviewsByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != 42 {
+			t.Errorf("count = %d, want 42", got)
+		}
+		if calledWith != 7 {
+			t.Errorf("repo called with appID=%d, want 7", calledWith)
+		}
+	})
+
+	t.Run("CountReviewsByAppID_propagatesRepoError", func(t *testing.T) {
+		boom := errors.New("db down")
+		fake := &fakeReviewsRepository{
+			countByAppFn: func(context.Context, int64) (int64, error) { return 0, boom },
+		}
+		svc := newTestService(t, fake, fixedNow)
+
+		_, err := svc.CountReviewsByAppID(ctx, 7)
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want errors.Is boom", err)
 		}
 	})
 

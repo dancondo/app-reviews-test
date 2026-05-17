@@ -186,6 +186,47 @@ func TestReviewsRepository(t *testing.T) {
 		assertExpectations(t, mock)
 	})
 
+	t.Run("CountReviewsByAppID_happy", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		rows := sqlmock.NewRows([]string{"count"}).AddRow(int64(17))
+		mock.ExpectQuery(queryCountReviewsByAppID).
+			WithArgs(int64(7)).
+			WillReturnRows(rows)
+
+		got, err := repo.CountReviewsByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != 17 {
+			t.Errorf("count = %d, want 17", got)
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("CountReviewsByAppID_dbError", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		boom := errors.New("boom")
+		mock.ExpectQuery(queryCountReviewsByAppID).
+			WithArgs(int64(7)).
+			WillReturnError(boom)
+
+		_, err := repo.CountReviewsByAppID(ctx, 7)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: count by app") {
+			t.Errorf("err message %q missing 'reviews: count by app'", err.Error())
+		}
+		assertExpectations(t, mock)
+	})
+
 	t.Run("CreateReview_happy", func(t *testing.T) {
 		repo, mock, cleanup := newTestRepo(t)
 		defer cleanup()

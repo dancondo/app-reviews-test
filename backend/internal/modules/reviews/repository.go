@@ -24,6 +24,8 @@ const (
  ORDER BY reviewed_at DESC
  LIMIT 1`
 
+	queryCountReviewsByAppID = `SELECT COUNT(*) FROM reviews WHERE app_id = $1`
+
 	queryCreateReview = `INSERT INTO reviews
     (external_id, app_id, author, score, title, body, version,
      raw_payload, reviewed_at)
@@ -37,6 +39,7 @@ RETURNING id, created_at`
 type ReviewsRepository interface {
 	GetAppReviewsByDateRange(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
 	GetMostRecentReviewExternalIDByAppID(ctx context.Context, appID int64) (string, error)
+	CountReviewsByAppID(ctx context.Context, appID int64) (int64, error)
 	CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error)
 }
 
@@ -126,6 +129,17 @@ func (r *reviewsRepository) GetMostRecentReviewExternalIDByAppID(ctx context.Con
 		return "", fmt.Errorf("reviews: get most recent external id: %w", err)
 	}
 	return externalID, nil
+}
+
+// CountReviewsByAppID returns the total number of stored reviews for appID.
+// Used by the SSE jobs-summary stream to detect "new reviews since this
+// connection opened" by comparing the live count to a per-stream baseline.
+func (r *reviewsRepository) CountReviewsByAppID(ctx context.Context, appID int64) (int64, error) {
+	var count int64
+	if err := r.db.QueryRowContext(ctx, queryCountReviewsByAppID, appID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("reviews: count by app: %w", err)
+	}
+	return count, nil
 }
 
 func (r *reviewsRepository) CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error) {

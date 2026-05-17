@@ -21,6 +21,12 @@ type fakeReviewsService struct {
 	enqueueFn        func(ctx context.Context, appID int64, startAt time.Time) (*reviews.IngestionJob, bool, error)
 	getSummaryFn     func(ctx context.Context, appID int64) (*reviews.AppJobsSummary, error)
 	getRecentFn      func(ctx context.Context, appID int64, count, offset int, rng reviews.RecentRange) ([]reviews.Review, error)
+	// countByAppFn drives StreamAppJobsSummary's per-stream baseline (first
+	// call) and per-poll comparison (subsequent calls). The handler will
+	// invoke it many times during an SSE connection; tests typically branch
+	// on the call counter (countCalls) to return successive values.
+	countByAppFn     func(ctx context.Context, appID int64, callIdx int) (int64, error)
+	countCalls       int
 	enqueueCalled    bool
 	enqueueCallAppID int64
 	summaryCallApp   int64
@@ -58,6 +64,15 @@ func (f *fakeReviewsService) GetRecentReviewsByAppID(ctx context.Context, appID 
 		return []reviews.Review{}, nil
 	}
 	return f.getRecentFn(ctx, appID, count, offset, rng)
+}
+
+func (f *fakeReviewsService) CountReviewsByAppID(ctx context.Context, appID int64) (int64, error) {
+	idx := f.countCalls
+	f.countCalls++
+	if f.countByAppFn == nil {
+		return 0, nil
+	}
+	return f.countByAppFn(ctx, appID, idx)
 }
 
 func (f *fakeReviewsService) CreateReview(context.Context, reviews.CreateReviewInput) (*reviews.Review, error) {
@@ -503,6 +518,206 @@ func TestHandler(t *testing.T) {
 
 		if rr.Code != http.StatusInternalServerError {
 			t.Fatalf("status = %d, want 500", rr.Code)
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_baselineCountFailure_returns500", func(t *testing.T) {
+		rsvc := &fakeReviewsService{
+			countByAppFn: func(context.Context, int64, int) (int64, error) {
+				return 0, errors.New("count boom")
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		rr := do(t, newRouterForTest(newHandler(rsvc, asvc)), http.MethodGet, "/api/apps/apple-389801252/reviews/jobs", nil)
+
+		if rr.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d, want 500", rr.Code)
+		}
+		if got := rr.Header().Get("Content-Type"); got != "application/json" {
+			t.Errorf("Content-Type = %q, want application/json (error path runs before SSE framing)", got)
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_initialFrameFalse", func(t *testing.T) {
+		completedJob := jobFixture()
+		completedJob.Status = reviews.IngestionJobStatusCompleted
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{
+					Status:      reviews.JobsSummaryStatusAvailableToSchedule,
+					PreviousJob: completedJob,
+				}, nil
+			},
+			countByAppFn: func(context.Context, int64, int) (int64, error) { return 10, nil },
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var body AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
+		if body.HasNewReviews {
+			t.Errorf("hasNewReviews = true on initial frame; baseline == current should yield false")
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_trueAfterCountGrows", func(t *testing.T) {
+		completedJob := jobFixture()
+		completedJob.Status = reviews.IngestionJobStatusCompleted
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{
+					Status:      reviews.JobsSummaryStatusAvailableToSchedule,
+					PreviousJob: completedJob,
+				}, nil
+			},
+			// First call (baseline) → 10. Initial emit (call idx 1) → 10
+			// (current == baseline, false). From the second poll onward → 12.
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx <= 1 {
+					return 10, nil
+				}
+				return 12, nil
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		h := newHandler(rsvc, asvc)
+		h.jobsStreamPoll = 5 * time.Millisecond
+		h.jobsStreamKeepalive = 1 * time.Hour
+
+		srv := httptest.NewServer(newRouterForTest(h))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var first AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &first); err != nil {
+			t.Fatalf("decode first frame: %v", err)
+		}
+		if first.HasNewReviews {
+			t.Errorf("initial hasNewReviews = true; want false (10 == 10)")
+		}
+
+		var second AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &second); err != nil {
+			t.Fatalf("decode second frame: %v", err)
+		}
+		if !second.HasNewReviews {
+			t.Errorf("second.hasNewReviews = false; want true (12 > 10)")
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_falseWhenPreviousFailed", func(t *testing.T) {
+		failedJob := jobFixture()
+		failedJob.Status = reviews.IngestionJobStatusFailed
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{
+					Status:      reviews.JobsSummaryStatusError,
+					PreviousJob: failedJob,
+				}, nil
+			},
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx == 0 {
+					return 5, nil // baseline
+				}
+				return 20, nil // current — grew past baseline
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var body AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
+		if body.HasNewReviews {
+			t.Errorf("hasNewReviews = true with previous job failed; want false")
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_falseWhenPreviousNil", func(t *testing.T) {
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{Status: reviews.JobsSummaryStatusAvailableToSchedule}, nil
+			},
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx == 0 {
+					return 0, nil
+				}
+				return 100, nil
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var body AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
+		if body.HasNewReviews {
+			t.Errorf("hasNewReviews = true with no previous job; want false")
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_falseWhenCountErrors", func(t *testing.T) {
+		completedJob := jobFixture()
+		completedJob.Status = reviews.IngestionJobStatusCompleted
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{
+					Status:      reviews.JobsSummaryStatusAvailableToSchedule,
+					PreviousJob: completedJob,
+				}, nil
+			},
+			// Baseline succeeds; the emit-time count errors → handler treats
+			// current as equal to baseline so hasNewReviews stays false.
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx == 0 {
+					return 10, nil
+				}
+				return 0, errors.New("count blew up")
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		srv := httptest.NewServer(newRouterForTest(newHandler(rsvc, asvc)))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var body AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &body); err != nil {
+			t.Fatalf("decode frame: %v", err)
+		}
+		if body.HasNewReviews {
+			t.Errorf("hasNewReviews = true when count fetch errored; want false")
 		}
 	})
 

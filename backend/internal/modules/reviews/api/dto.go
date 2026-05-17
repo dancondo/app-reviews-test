@@ -55,9 +55,10 @@ type SummaryJobResponse struct {
 }
 
 type AppJobsSummaryResponse struct {
-	Status      string              `json:"status"`
-	CurrentJob  *SummaryJobResponse `json:"currentJob"`
-	PreviousJob *SummaryJobResponse `json:"previousJob"`
+	Status        string              `json:"status"`
+	CurrentJob    *SummaryJobResponse `json:"currentJob"`
+	PreviousJob   *SummaryJobResponse `json:"previousJob"`
+	HasNewReviews bool                `json:"hasNewReviews"`
 }
 
 type ErrorResponse struct {
@@ -122,4 +123,19 @@ func toAppJobsSummaryResponse(s *reviews.AppJobsSummary) AppJobsSummaryResponse 
 		CurrentJob:  toSummaryJobResponse(s.CurrentJob),
 		PreviousJob: toSummaryJobResponse(s.PreviousJob),
 	}
+}
+
+// hasNewReviewsFromCounts is true only when the most recent inactive job
+// completed cleanly and the live review count has grown past the baseline
+// captured at SSE stream open. Any missing piece — no previous job, not
+// completed, or caller signaling a count-fetch failure by passing
+// current == baseline — collapses to false.
+func hasNewReviewsFromCounts(s *reviews.AppJobsSummary, baseline, current int64) bool {
+	if s == nil || s.PreviousJob == nil {
+		return false
+	}
+	if s.PreviousJob.Status != reviews.IngestionJobStatusCompleted {
+		return false
+	}
+	return current > baseline
 }
