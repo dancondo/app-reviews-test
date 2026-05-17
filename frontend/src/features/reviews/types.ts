@@ -45,9 +45,10 @@ export type JobsSummaryStatus =
   | "error";
 
 export interface AppJobsSummary {
-  status:      JobsSummaryStatus;
-  currentJob:  SummaryJob | null;
-  previousJob: SummaryJob | null;
+  status:        JobsSummaryStatus;
+  currentJob:    SummaryJob | null;
+  previousJob:   SummaryJob | null;
+  hasNewReviews: boolean;
 }
 
 export interface IngestionJob {

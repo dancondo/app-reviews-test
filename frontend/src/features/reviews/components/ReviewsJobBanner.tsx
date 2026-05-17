@@ -3,11 +3,11 @@ import { useEnqueueReviewJob, useReviewsJobSummary } from "../hooks";
 import type { AppJobsSummary, SummaryJob } from "../types";
 
 interface ReviewsJobBannerProps {
-  slug: string;
+  slug:    string;
+  summary: ReturnType<typeof useReviewsJobSummary>;
 }
 
-export function ReviewsJobBanner({ slug }: ReviewsJobBannerProps) {
-  const summary = useReviewsJobSummary(slug);
+export function ReviewsJobBanner({ slug, summary }: ReviewsJobBannerProps) {
   const enqueue = useEnqueueReviewJob();
 
   async function handleEnqueue() {

@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useReviews } from "../hooks";
-import type { Review, ReviewsRange } from "../types";
+import type { AppJobsSummary, Review, ReviewsRange } from "../types";
 import { Button } from "../../../shared/components/Button";
 
 interface ReviewsListProps {
-  slug: string;
+  slug:    string;
+  summary: AppJobsSummary | null;
 }
 
 const RANGE_OPTIONS: { value: ReviewsRange; label: string }[] = [
@@ -25,9 +26,25 @@ const RANGE_EMPTY_SUFFIX: Record<ReviewsRange, string> = {
   "1m":  "month",
 };
 
-export function ReviewsList({ slug }: ReviewsListProps) {
+export function ReviewsList({ slug, summary }: ReviewsListProps) {
   const [range, setRange] = useState<ReviewsRange>("48h");
   const { data, loading, error, refetch } = useReviews({ slug, range });
+  const [acknowledgedJobId, setAcknowledgedJobId] = useState<number | null>(null);
+
+  const previousJobId = summary?.previousJob?.id ?? null;
+  const showNewReviews =
+    summary?.hasNewReviews === true &&
+    previousJobId !== null &&
+    acknowledgedJobId !== previousJobId;
+
+  function handleReload() {
+    if (showNewReviews) setAcknowledgedJobId(previousJobId);
+    refetch();
+  }
+
+  const buttonLabel = loading
+    ? (showNewReviews ? "Fetching…" : "Reloading…")
+    : (showNewReviews ? "Fetch New Reviews" : "Reload");
 
   return (
     <div className="space-y-3">
@@ -46,12 +63,12 @@ export function ReviewsList({ slug }: ReviewsListProps) {
           ))}
         </select>
         <Button
-          variant="outline"
+          variant={showNewReviews ? "primary" : "outline"}
           size="sm"
-          onClick={() => refetch()}
+          onClick={handleReload}
           disabled={loading}
         >
-          {loading ? "Reloading…" : "Reload"}
+          {buttonLabel}
         </Button>
       </div>
       <ReviewsBody data={data} loading={loading} error={error} range={range} />

@@ -41,6 +41,7 @@ export function useReviewsJobSummary(slug: string) {
   useEffect(() => {
     setData(null);
     setError(null);
+    if (!slug) return;
     const es = new EventSource(`/api/apps/${slug}/reviews/jobs`);
     es.onmessage = (e) => {
       try {
