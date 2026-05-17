@@ -75,9 +75,12 @@ RETURNING id, app_id, mode, status, last_processed_page,
  WHERE status = 'processing'
 RETURNING id`
 
-	queryApplyPageInsertReview = `INSERT INTO reviews
+	queryApplyPageInsertReviews = `INSERT INTO reviews
     (external_id, app_id, author, score, title, body, version, raw_payload, reviewed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+SELECT * FROM UNNEST(
+    $1::text[], $2::bigint[], $3::text[], $4::int[],
+    $5::text[], $6::text[], $7::text[], $8::text[], $9::timestamptz[]
+)
 ON CONFLICT (app_id, external_id) DO NOTHING
 RETURNING id, external_id, app_id, author, score, title, body, version,
           raw_payload, created_at, reviewed_at`
@@ -263,38 +266,68 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 	defer tx.Rollback()
 
 	inserted := make([]Review, 0, len(inputs))
-	for _, in := range inputs {
-		var (
-			rv                              Review
-			title, body, version, rawLoaded sql.NullString
-		)
-		err := tx.QueryRowContext(ctx, queryApplyPageInsertReview,
-			in.ExternalID, in.AppID, in.Author, in.Score,
-			in.Title, in.Body, in.Version, in.RawPayload, in.ReviewedAt,
-		).Scan(
-			&rv.ID,
-			&rv.ExternalID,
-			&rv.AppID,
-			&rv.Author,
-			&rv.Score,
-			&title,
-			&body,
-			&version,
-			&rawLoaded,
-			&rv.CreatedAt,
-			&rv.ReviewedAt,
-		)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+	if len(inputs) > 0 {
+		extIDs := make([]string, len(inputs))
+		appIDs := make([]int64, len(inputs))
+		authors := make([]string, len(inputs))
+		scores := make([]int32, len(inputs))
+		titles := make([]string, len(inputs))
+		bodies := make([]string, len(inputs))
+		versions := make([]string, len(inputs))
+		rawPayloads := make([]string, len(inputs))
+		reviewedAts := make([]time.Time, len(inputs))
+		for i, in := range inputs {
+			extIDs[i] = in.ExternalID
+			appIDs[i] = in.AppID
+			authors[i] = in.Author
+			scores[i] = int32(in.Score)
+			titles[i] = in.Title
+			bodies[i] = in.Body
+			versions[i] = in.Version
+			rawPayloads[i] = in.RawPayload
+			reviewedAts[i] = in.ReviewedAt
 		}
+
+		rows, err := tx.QueryContext(ctx, queryApplyPageInsertReviews,
+			pq.Array(extIDs), pq.Array(appIDs), pq.Array(authors), pq.Array(scores),
+			pq.Array(titles), pq.Array(bodies), pq.Array(versions), pq.Array(rawPayloads),
+			pq.Array(reviewedAts),
+		)
 		if err != nil {
-			return nil, fmt.Errorf("reviews: jobs: apply page: insert review: %w", err)
+			return nil, fmt.Errorf("reviews: jobs: apply page: insert reviews: %w", err)
 		}
-		rv.Title = title.String
-		rv.Body = body.String
-		rv.Version = version.String
-		rv.RawPayload = rawLoaded.String
-		inserted = append(inserted, rv)
+		defer rows.Close()
+
+		for rows.Next() {
+			var (
+				rv                              Review
+				title, body, version, rawLoaded sql.NullString
+			)
+			if err := rows.Scan(
+				&rv.ID,
+				&rv.ExternalID,
+				&rv.AppID,
+				&rv.Author,
+				&rv.Score,
+				&title,
+				&body,
+				&version,
+				&rawLoaded,
+				&rv.CreatedAt,
+				&rv.ReviewedAt,
+			); err != nil {
+				return nil, fmt.Errorf("reviews: jobs: apply page: scan review: %w", err)
+			}
+			rv.Title = title.String
+			rv.Body = body.String
+			rv.Version = version.String
+			rv.RawPayload = rawLoaded.String
+			inserted = append(inserted, rv)
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("reviews: jobs: apply page: insert reviews: %w", err)
+		}
+		rows.Close()
 	}
 
 	if _, err := tx.ExecContext(ctx, queryApplyPageUpdateWatermark, page, lastExternalID, jobID); err != nil {

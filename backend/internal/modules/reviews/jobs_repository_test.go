@@ -422,23 +422,26 @@ func TestIngestionJobsRepository(t *testing.T) {
 
 		mock.ExpectBegin()
 
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-1", int64(7), "Alice", 5, "Nice", "Loved it", "1.2.3", `{"raw":1}`, reviewedAt).
+		mock.ExpectQuery(queryApplyPageInsertReviews).
+			WithArgs(
+				pq.Array([]string{"ext-1", "ext-2"}),
+				pq.Array([]int64{7, 7}),
+				pq.Array([]string{"Alice", "Bob"}),
+				pq.Array([]int32{5, 4}),
+				pq.Array([]string{"Nice", ""}),
+				pq.Array([]string{"Loved it", ""}),
+				pq.Array([]string{"1.2.3", ""}),
+				pq.Array([]string{`{"raw":1}`, ""}),
+				pq.Array([]time.Time{reviewedAt, reviewedAt}),
+			).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "external_id", "app_id", "author", "score",
 				"title", "body", "version", "raw_payload",
 				"created_at", "reviewed_at",
 			}).AddRow(int64(101), "ext-1", int64(7), "Alice", 5,
 				"Nice", "Loved it", "1.2.3", `{"raw":1}`,
-				reviewCreatedAt, reviewedAt))
-
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-2", int64(7), "Bob", 4, "", "", "", "", reviewedAt).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "external_id", "app_id", "author", "score",
-				"title", "body", "version", "raw_payload",
-				"created_at", "reviewed_at",
-			}).AddRow(int64(102), "ext-2", int64(7), "Bob", 4,
+				reviewCreatedAt, reviewedAt,
+			).AddRow(int64(102), "ext-2", int64(7), "Bob", 4,
 				nil, nil, nil, nil,
 				reviewCreatedAt, reviewedAt))
 
@@ -476,13 +479,23 @@ func TestIngestionJobsRepository(t *testing.T) {
 
 		mock.ExpectBegin()
 
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-1", int64(7), "Alice", 5, "", "", "", "", reviewedAt).
-			WillReturnError(sql.ErrNoRows)
-
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-2", int64(7), "Bob", 4, "", "", "", "", reviewedAt).
-			WillReturnError(sql.ErrNoRows)
+		mock.ExpectQuery(queryApplyPageInsertReviews).
+			WithArgs(
+				pq.Array([]string{"ext-1", "ext-2"}),
+				pq.Array([]int64{7, 7}),
+				pq.Array([]string{"Alice", "Bob"}),
+				pq.Array([]int32{5, 4}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]time.Time{reviewedAt, reviewedAt}),
+			).
+			WillReturnRows(sqlmock.NewRows([]string{
+				"id", "external_id", "app_id", "author", "score",
+				"title", "body", "version", "raw_payload",
+				"created_at", "reviewed_at",
+			}))
 
 		mock.ExpectExec(queryApplyPageUpdateWatermark).
 			WithArgs(5, "ext-2", int64(11)).
@@ -505,7 +518,6 @@ func TestIngestionJobsRepository(t *testing.T) {
 		defer cleanup()
 
 		reviewedAt := time.Date(2026, 5, 17, 8, 0, 0, 0, time.UTC)
-		reviewCreatedAt := time.Date(2026, 5, 17, 8, 0, 1, 0, time.UTC)
 		inputs := []CreateReviewInput{
 			{AppID: 7, Score: 5, ExternalID: "ext-1", Author: "Alice", ReviewedAt: reviewedAt},
 			{AppID: 7, Score: 4, ExternalID: "ext-2", Author: "Bob", ReviewedAt: reviewedAt},
@@ -513,19 +525,19 @@ func TestIngestionJobsRepository(t *testing.T) {
 
 		mock.ExpectBegin()
 
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-1", int64(7), "Alice", 5, "", "", "", "", reviewedAt).
-			WillReturnRows(sqlmock.NewRows([]string{
-				"id", "external_id", "app_id", "author", "score",
-				"title", "body", "version", "raw_payload",
-				"created_at", "reviewed_at",
-			}).AddRow(int64(101), "ext-1", int64(7), "Alice", 5,
-				nil, nil, nil, nil,
-				reviewCreatedAt, reviewedAt))
-
 		boom := errors.New("boom")
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-2", int64(7), "Bob", 4, "", "", "", "", reviewedAt).
+		mock.ExpectQuery(queryApplyPageInsertReviews).
+			WithArgs(
+				pq.Array([]string{"ext-1", "ext-2"}),
+				pq.Array([]int64{7, 7}),
+				pq.Array([]string{"Alice", "Bob"}),
+				pq.Array([]int32{5, 4}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]string{"", ""}),
+				pq.Array([]time.Time{reviewedAt, reviewedAt}),
+			).
 			WillReturnError(boom)
 
 		mock.ExpectRollback()
@@ -537,8 +549,8 @@ func TestIngestionJobsRepository(t *testing.T) {
 		if !errors.Is(err, boom) {
 			t.Errorf("err = %v, want wrapped boom", err)
 		}
-		if !strings.Contains(err.Error(), "reviews: jobs: apply page: insert review") {
-			t.Errorf("err message %q missing 'reviews: jobs: apply page: insert review'", err.Error())
+		if !strings.Contains(err.Error(), "reviews: jobs: apply page: insert reviews") {
+			t.Errorf("err message %q missing 'reviews: jobs: apply page: insert reviews'", err.Error())
 		}
 		assertExpectations(t, mock)
 	})
@@ -555,8 +567,18 @@ func TestIngestionJobsRepository(t *testing.T) {
 
 		mock.ExpectBegin()
 
-		mock.ExpectQuery(queryApplyPageInsertReview).
-			WithArgs("ext-1", int64(7), "Alice", 5, "", "", "", "", reviewedAt).
+		mock.ExpectQuery(queryApplyPageInsertReviews).
+			WithArgs(
+				pq.Array([]string{"ext-1"}),
+				pq.Array([]int64{7}),
+				pq.Array([]string{"Alice"}),
+				pq.Array([]int32{5}),
+				pq.Array([]string{""}),
+				pq.Array([]string{""}),
+				pq.Array([]string{""}),
+				pq.Array([]string{""}),
+				pq.Array([]time.Time{reviewedAt}),
+			).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "external_id", "app_id", "author", "score",
 				"title", "body", "version", "raw_payload",
