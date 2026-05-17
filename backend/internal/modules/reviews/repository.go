@@ -12,7 +12,7 @@ import (
 
 const (
 	queryGetAppReviewsByDateRange = `SELECT id, external_id, app_id, author, score, title, body, version,
-       raw_payload, created_at, reviewed_at
+       created_at, reviewed_at
   FROM reviews
  WHERE app_id = $1 AND reviewed_at >= $2 AND reviewed_at < $3
  ORDER BY reviewed_at DESC
@@ -27,11 +27,9 @@ const (
 	queryCountReviewsByAppID = `SELECT COUNT(*) FROM reviews WHERE app_id = $1`
 
 	queryCreateReview = `INSERT INTO reviews
-    (external_id, app_id, author, score, title, body, version,
-     raw_payload, reviewed_at)
+    (external_id, app_id, author, score, title, body, version, reviewed_at)
 VALUES
-    ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''),
-     NULLIF($7, ''), NULLIF($8, ''), $9)
+    ($1, $2, $3, $4, NULLIF($5, ''), NULLIF($6, ''), NULLIF($7, ''), $8)
 RETURNING id, created_at`
 )
 
@@ -52,7 +50,7 @@ func NewReviewsRepository(db *sql.DB) ReviewsRepository {
 }
 
 // CreateReviewInput is the value object accepted by CreateReview.
-// Title, Body, Version and RawPayload are optional; "" is stored as SQL NULL.
+// Title, Body and Version are optional; "" is stored as SQL NULL.
 type CreateReviewInput struct {
 	AppID      int64
 	Score      int
@@ -61,7 +59,6 @@ type CreateReviewInput struct {
 	Title      string
 	Body       string
 	Version    string
-	RawPayload string
 	ReviewedAt time.Time
 }
 
@@ -85,8 +82,8 @@ func (r *reviewsRepository) GetAppReviewsByDateRange(
 	reviews := []Review{}
 	for rows.Next() {
 		var (
-			rv                              Review
-			title, body, version, rawLoaded sql.NullString
+			rv                    Review
+			title, body, version  sql.NullString
 		)
 		if err := rows.Scan(
 			&rv.ID,
@@ -97,7 +94,6 @@ func (r *reviewsRepository) GetAppReviewsByDateRange(
 			&title,
 			&body,
 			&version,
-			&rawLoaded,
 			&rv.CreatedAt,
 			&rv.ReviewedAt,
 		); err != nil {
@@ -106,7 +102,6 @@ func (r *reviewsRepository) GetAppReviewsByDateRange(
 		rv.Title = title.String
 		rv.Body = body.String
 		rv.Version = version.String
-		rv.RawPayload = rawLoaded.String
 		reviews = append(reviews, rv)
 	}
 	if err := rows.Err(); err != nil {
@@ -157,7 +152,6 @@ func (r *reviewsRepository) CreateReview(ctx context.Context, in CreateReviewInp
 		in.Title,
 		in.Body,
 		in.Version,
-		in.RawPayload,
 		in.ReviewedAt,
 	).Scan(&id, &createdAt)
 
@@ -178,7 +172,6 @@ func (r *reviewsRepository) CreateReview(ctx context.Context, in CreateReviewInp
 		Title:      in.Title,
 		Body:       in.Body,
 		Version:    in.Version,
-		RawPayload: in.RawPayload,
 		CreatedAt:  createdAt,
 		ReviewedAt: in.ReviewedAt,
 	}, nil

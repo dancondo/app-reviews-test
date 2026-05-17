@@ -11,7 +11,6 @@ type Review struct {
 	Title      string    `json:"title"`
 	Body       string    `json:"body"`
 	Version    string    `json:"version"`
-	RawPayload string    `json:"rawPayload"`
 	CreatedAt  time.Time `json:"createdAt"`
 	ReviewedAt time.Time `json:"reviewedAt"`
 }

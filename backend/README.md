@@ -118,7 +118,7 @@ Schema lives at `internal/shared/database/schema.sql`, embedded via `//go:embed`
 | `id`          | `BIGSERIAL` PK              |                                                                                |
 | `external_id` | `TEXT`                      | iTunes' review ID.                                                             |
 | `app_id`      | `BIGINT FK -> apps(id)`     | `ON DELETE CASCADE`.                                                           |
-| `author`, `score`, `title`, `body`, `version`, `raw_payload` | — | `score` is `1..5`; optional fields are nullable.            |
+| `author`, `score`, `title`, `body`, `version` | — | `score` is `1..5`; optional fields are nullable.                            |
 | `reviewed_at` | `TIMESTAMPTZ`               | iTunes-provided timestamp; the column the 48 h window filters on.              |
 | `created_at`  | `TIMESTAMPTZ DEFAULT NOW()` |                                                                                |
 

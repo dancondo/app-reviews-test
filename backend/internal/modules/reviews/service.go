@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -142,10 +141,6 @@ func (s *reviewsService) FetchReviewsFromProvider(
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("reviews: fetch: parse updated %q: %w", raw.Updated.Label, err)
 		}
-		payload, err := json.Marshal(raw)
-		if err != nil {
-			return nil, 0, 0, fmt.Errorf("reviews: fetch: marshal raw payload: %w", err)
-		}
 		normalized = append(normalized, Review{
 			ExternalID: raw.ID.Label,
 			Author:     raw.Author.Name.Label,
@@ -153,7 +148,6 @@ func (s *reviewsService) FetchReviewsFromProvider(
 			Title:      raw.Title.Label,
 			Body:       raw.Content.Label,
 			Version:    raw.Version.Label,
-			RawPayload: string(payload),
 			ReviewedAt: reviewedAt,
 		})
 	}
@@ -363,7 +357,6 @@ func buildCreateReviewInputs(appID int64, reviews []Review) []CreateReviewInput 
 			Title:      r.Title,
 			Body:       r.Body,
 			Version:    r.Version,
-			RawPayload: r.RawPayload,
 			ReviewedAt: r.ReviewedAt,
 		})
 	}

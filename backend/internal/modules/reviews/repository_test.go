@@ -37,7 +37,7 @@ func TestReviewsRepository(t *testing.T) {
 
 	reviewCols := []string{
 		"id", "external_id", "app_id", "author", "score",
-		"title", "body", "version", "raw_payload",
+		"title", "body", "version",
 		"created_at", "reviewed_at",
 	}
 
@@ -47,10 +47,10 @@ func TestReviewsRepository(t *testing.T) {
 
 		rows := sqlmock.NewRows(reviewCols).
 			AddRow(int64(1), "ext-1", int64(7), "Alice", 5,
-				"Nice", "Loved it", "1.2.3", `{"raw":1}`,
+				"Nice", "Loved it", "1.2.3",
 				createdAt, reviewedAt).
 			AddRow(int64(2), "ext-2", int64(7), "Bob", 3,
-				nil, nil, nil, nil,
+				nil, nil, nil,
 				createdAt, reviewedAt)
 		mock.ExpectQuery(queryGetAppReviewsByDateRange).
 			WithArgs(int64(7), from, until, 25, 0).
@@ -66,12 +66,12 @@ func TestReviewsRepository(t *testing.T) {
 		want := []Review{
 			{
 				ID: 1, ExternalID: "ext-1", AppID: 7, Author: "Alice", Score: 5,
-				Title: "Nice", Body: "Loved it", Version: "1.2.3", RawPayload: `{"raw":1}`,
+				Title: "Nice", Body: "Loved it", Version: "1.2.3",
 				CreatedAt: createdAt, ReviewedAt: reviewedAt,
 			},
 			{
 				ID: 2, ExternalID: "ext-2", AppID: 7, Author: "Bob", Score: 3,
-				Title: "", Body: "", Version: "", RawPayload: "",
+				Title: "", Body: "", Version: "",
 				CreatedAt: createdAt, ReviewedAt: reviewedAt,
 			},
 		}
@@ -239,7 +239,6 @@ func TestReviewsRepository(t *testing.T) {
 			Title:      "Nice",
 			Body:       "Loved it",
 			Version:    "1.2.3",
-			RawPayload: `{"raw":1}`,
 			ReviewedAt: reviewedAt,
 		}
 
@@ -248,7 +247,7 @@ func TestReviewsRepository(t *testing.T) {
 		mock.ExpectQuery(queryCreateReview).
 			WithArgs(
 				in.ExternalID, in.AppID, in.Author, in.Score,
-				in.Title, in.Body, in.Version, in.RawPayload,
+				in.Title, in.Body, in.Version,
 				in.ReviewedAt,
 			).
 			WillReturnRows(rows)
@@ -269,7 +268,6 @@ func TestReviewsRepository(t *testing.T) {
 			Title:      "Nice",
 			Body:       "Loved it",
 			Version:    "1.2.3",
-			RawPayload: `{"raw":1}`,
 			CreatedAt:  createdAt,
 			ReviewedAt: reviewedAt,
 		}
@@ -291,7 +289,6 @@ func TestReviewsRepository(t *testing.T) {
 			Title:      "",
 			Body:       "",
 			Version:    "",
-			RawPayload: "",
 			ReviewedAt: reviewedAt,
 		}
 
@@ -301,7 +298,7 @@ func TestReviewsRepository(t *testing.T) {
 		mock.ExpectQuery(queryCreateReview).
 			WithArgs(
 				"ext-2", int64(7), "Bob", 4,
-				"", "", "", "",
+				"", "", "",
 				reviewedAt,
 			).
 			WillReturnRows(rows)
@@ -313,7 +310,7 @@ func TestReviewsRepository(t *testing.T) {
 		if got == nil {
 			t.Fatal("expected non-nil review")
 		}
-		if got.Title != "" || got.Body != "" || got.Version != "" || got.RawPayload != "" {
+		if got.Title != "" || got.Body != "" || got.Version != "" {
 			t.Errorf("nullable fields should round-trip as \"\"; got %+v", got)
 		}
 		if got.ID != 43 || got.CreatedAt != createdAt {
@@ -337,7 +334,7 @@ func TestReviewsRepository(t *testing.T) {
 		mock.ExpectQuery(queryCreateReview).
 			WithArgs(
 				in.ExternalID, in.AppID, in.Author, in.Score,
-				"", "", "", "",
+				"", "", "",
 				in.ReviewedAt,
 			).
 			WillReturnError(&pq.Error{Code: "23505", Constraint: "uq_reviews_app_external"})
@@ -368,7 +365,7 @@ func TestReviewsRepository(t *testing.T) {
 		mock.ExpectQuery(queryCreateReview).
 			WithArgs(
 				in.ExternalID, in.AppID, in.Author, in.Score,
-				"", "", "", "",
+				"", "", "",
 				in.ReviewedAt,
 			).
 			WillReturnError(boom)

@@ -40,7 +40,6 @@ CREATE TABLE IF NOT EXISTS reviews (
     title        TEXT,
     body         TEXT,
     version      TEXT,
-    raw_payload  TEXT,
     created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     reviewed_at  TIMESTAMPTZ  NOT NULL,
     CONSTRAINT fk_reviews_app

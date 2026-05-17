@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -416,13 +415,6 @@ func TestReviewsService(t *testing.T) {
 		}
 		if !rv.ReviewedAt.Equal(updated) {
 			t.Errorf("ReviewedAt = %v, want %v", rv.ReviewedAt, updated)
-		}
-		var roundTrip itunes.RawReview
-		if err := json.Unmarshal([]byte(rv.RawPayload), &roundTrip); err != nil {
-			t.Fatalf("RawPayload should round-trip as RawReview: %v (payload=%q)", err, rv.RawPayload)
-		}
-		if roundTrip != raw {
-			t.Errorf("RawPayload round-trip = %+v, want %+v", roundTrip, raw)
 		}
 		if rv.ID != 0 || rv.AppID != 0 || !rv.CreatedAt.IsZero() {
 			t.Errorf("DB-assigned fields should be zero, got ID=%d AppID=%d CreatedAt=%v", rv.ID, rv.AppID, rv.CreatedAt)
@@ -888,7 +880,6 @@ func TestReviewsService(t *testing.T) {
 			Title:      "t",
 			Body:       "b",
 			Version:    "1",
-			RawPayload: "{}",
 			ReviewedAt: fixedNow,
 		}
 	}

@@ -436,11 +436,11 @@ func TestIngestionJobsRepository(t *testing.T) {
 			{
 				AppID: 7, Score: 5, ExternalID: "ext-1", Author: "Alice",
 				Title: "Nice", Body: "Loved it", Version: "1.2.3",
-				RawPayload: `{"raw":1}`, ReviewedAt: reviewedAt,
+				ReviewedAt: reviewedAt,
 			},
 			{
 				AppID: 7, Score: 4, ExternalID: "ext-2", Author: "Bob",
-				Title: "", Body: "", Version: "", RawPayload: "",
+				Title: "", Body: "", Version: "",
 				ReviewedAt: reviewedAt,
 			},
 		}
@@ -456,18 +456,17 @@ func TestIngestionJobsRepository(t *testing.T) {
 				pq.Array([]string{"Nice", ""}),
 				pq.Array([]string{"Loved it", ""}),
 				pq.Array([]string{"1.2.3", ""}),
-				pq.Array([]string{`{"raw":1}`, ""}),
 				pq.Array([]time.Time{reviewedAt, reviewedAt}),
 			).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "external_id", "app_id", "author", "score",
-				"title", "body", "version", "raw_payload",
+				"title", "body", "version",
 				"created_at", "reviewed_at",
 			}).AddRow(int64(101), "ext-1", int64(7), "Alice", 5,
-				"Nice", "Loved it", "1.2.3", `{"raw":1}`,
+				"Nice", "Loved it", "1.2.3",
 				reviewCreatedAt, reviewedAt,
 			).AddRow(int64(102), "ext-2", int64(7), "Bob", 4,
-				nil, nil, nil, nil,
+				nil, nil, nil,
 				reviewCreatedAt, reviewedAt))
 
 		mock.ExpectExec(queryApplyPageUpdateWatermark).
@@ -486,7 +485,7 @@ func TestIngestionJobsRepository(t *testing.T) {
 		if got[0].ID != 101 || got[1].ID != 102 {
 			t.Errorf("IDs = %d/%d, want 101/102", got[0].ID, got[1].ID)
 		}
-		if got[1].Title != "" || got[1].Body != "" || got[1].Version != "" || got[1].RawPayload != "" {
+		if got[1].Title != "" || got[1].Body != "" || got[1].Version != "" {
 			t.Errorf("row 1 nullable round-trip failed: %+v", got[1])
 		}
 		assertExpectations(t, mock)
@@ -513,12 +512,11 @@ func TestIngestionJobsRepository(t *testing.T) {
 				pq.Array([]string{"", ""}),
 				pq.Array([]string{"", ""}),
 				pq.Array([]string{"", ""}),
-				pq.Array([]string{"", ""}),
 				pq.Array([]time.Time{reviewedAt, reviewedAt}),
 			).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "external_id", "app_id", "author", "score",
-				"title", "body", "version", "raw_payload",
+				"title", "body", "version",
 				"created_at", "reviewed_at",
 			}))
 
@@ -557,7 +555,6 @@ func TestIngestionJobsRepository(t *testing.T) {
 				pq.Array([]int64{7, 7}),
 				pq.Array([]string{"Alice", "Bob"}),
 				pq.Array([]int32{5, 4}),
-				pq.Array([]string{"", ""}),
 				pq.Array([]string{"", ""}),
 				pq.Array([]string{"", ""}),
 				pq.Array([]string{"", ""}),
@@ -601,15 +598,14 @@ func TestIngestionJobsRepository(t *testing.T) {
 				pq.Array([]string{""}),
 				pq.Array([]string{""}),
 				pq.Array([]string{""}),
-				pq.Array([]string{""}),
 				pq.Array([]time.Time{reviewedAt}),
 			).
 			WillReturnRows(sqlmock.NewRows([]string{
 				"id", "external_id", "app_id", "author", "score",
-				"title", "body", "version", "raw_payload",
+				"title", "body", "version",
 				"created_at", "reviewed_at",
 			}).AddRow(int64(101), "ext-1", int64(7), "Alice", 5,
-				nil, nil, nil, nil,
+				nil, nil, nil,
 				reviewCreatedAt, reviewedAt))
 
 		boom := errors.New("watermark boom")

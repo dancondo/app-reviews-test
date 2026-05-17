@@ -23,9 +23,14 @@ func NewService(repository HealthRepository) HealthService {
 func (s *healthService) GetDBHealth(ctx context.Context) DependencyHealth {
 	healthy, err := s.repository.GetDBHealth(ctx)
 
+	errStr := ""
+	if err != nil {
+		errStr = err.Error()
+	}
+
 	return DependencyHealth{
 		Name:    "DB",
 		Healthy: healthy,
-		Error:   err.Error(),
+		Error:   errStr,
 	}
 }

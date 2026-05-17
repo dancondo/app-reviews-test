@@ -6,9 +6,7 @@ import (
 	"runway/backend/internal/modules/reviews"
 )
 
-// ReviewResponse is the public projection of reviews.Review. raw_payload is
-// intentionally omitted — it's the full provider XML, not useful to UI
-// callers.
+// ReviewResponse is the public projection of reviews.Review.
 type ReviewResponse struct {
 	ID         int64     `json:"id"`
 	ExternalID string    `json:"externalId"`

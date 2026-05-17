@@ -76,14 +76,14 @@ RETURNING id, app_id, mode, status, last_processed_page,
 RETURNING id`
 
 	queryApplyPageInsertReviews = `INSERT INTO reviews
-    (external_id, app_id, author, score, title, body, version, raw_payload, reviewed_at)
+    (external_id, app_id, author, score, title, body, version, reviewed_at)
 SELECT * FROM UNNEST(
     $1::text[], $2::bigint[], $3::text[], $4::int[],
-    $5::text[], $6::text[], $7::text[], $8::text[], $9::timestamptz[]
+    $5::text[], $6::text[], $7::text[], $8::timestamptz[]
 )
 ON CONFLICT (app_id, external_id) DO NOTHING
 RETURNING id, external_id, app_id, author, score, title, body, version,
-          raw_payload, created_at, reviewed_at`
+          created_at, reviewed_at`
 
 	queryApplyPageUpdateWatermark = `UPDATE ingestion_jobs
    SET last_processed_page = $1,
@@ -274,7 +274,6 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 		titles := make([]string, len(inputs))
 		bodies := make([]string, len(inputs))
 		versions := make([]string, len(inputs))
-		rawPayloads := make([]string, len(inputs))
 		reviewedAts := make([]time.Time, len(inputs))
 		for i, in := range inputs {
 			extIDs[i] = in.ExternalID
@@ -284,13 +283,12 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 			titles[i] = in.Title
 			bodies[i] = in.Body
 			versions[i] = in.Version
-			rawPayloads[i] = in.RawPayload
 			reviewedAts[i] = in.ReviewedAt
 		}
 
 		rows, err := tx.QueryContext(ctx, queryApplyPageInsertReviews,
 			pq.Array(extIDs), pq.Array(appIDs), pq.Array(authors), pq.Array(scores),
-			pq.Array(titles), pq.Array(bodies), pq.Array(versions), pq.Array(rawPayloads),
+			pq.Array(titles), pq.Array(bodies), pq.Array(versions),
 			pq.Array(reviewedAts),
 		)
 		if err != nil {
@@ -300,8 +298,8 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 
 		for rows.Next() {
 			var (
-				rv                              Review
-				title, body, version, rawLoaded sql.NullString
+				rv                    Review
+				title, body, version  sql.NullString
 			)
 			if err := rows.Scan(
 				&rv.ID,
@@ -312,7 +310,6 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 				&title,
 				&body,
 				&version,
-				&rawLoaded,
 				&rv.CreatedAt,
 				&rv.ReviewedAt,
 			); err != nil {
@@ -321,7 +318,6 @@ func (r *ingestionJobsRepository) ApplyPageResult(
 			rv.Title = title.String
 			rv.Body = body.String
 			rv.Version = version.String
-			rv.RawPayload = rawLoaded.String
 			inserted = append(inserted, rv)
 		}
 		if err := rows.Err(); err != nil {
