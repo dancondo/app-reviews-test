@@ -119,19 +119,24 @@ func (h *Handler) StreamAppJobsSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "count reviews")
 		return
 	}
-
+	var previousJobId int64
 	emit := func() ([]byte, error) {
 		summary, err := h.reviewsService.GetAppJobsSummary(r.Context(), app.ID)
 		if err != nil {
 			return nil, err
 		}
-		current, err := h.reviewsService.CountReviewsByAppID(r.Context(), app.ID)
-		if err != nil {
-			log.Printf("reviews stream: count by app: %v", err)
-			current = baselineCount // → hasNewReviews stays false
+		current := baselineCount
+		if summary.PreviousJob != nil && previousJobId != summary.PreviousJob.ID {
+			previousJobId = summary.PreviousJob.ID
+			current, err = h.reviewsService.CountReviewsByAppID(r.Context(), app.ID)
+			if err != nil {
+				log.Printf("reviews stream: count by app: %v", err)
+				current = baselineCount // → hasNewReviews stays false
+			}
 		}
 		resp := toAppJobsSummaryResponse(summary)
 		resp.HasNewReviews = hasNewReviewsFromCounts(summary, baselineCount, current)
+		baselineCount = current
 		return json.Marshal(resp)
 	}
 
