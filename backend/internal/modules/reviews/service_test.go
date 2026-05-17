@@ -14,14 +14,24 @@ import (
 )
 
 type fakeReviewsRepository struct {
-	getFn    func(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
-	createFn func(ctx context.Context, in CreateReviewInput) (*Review, error)
+	getFn                     func(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
+	getMostRecentExternalIDFn func(ctx context.Context, appID int64) (string, error)
+	createFn                  func(ctx context.Context, in CreateReviewInput) (*Review, error)
 }
 
 func (f *fakeReviewsRepository) GetAppReviewsByDateRange(
 	ctx context.Context, appID int64, count, offset int, from, until time.Time,
 ) ([]Review, error) {
 	return f.getFn(ctx, appID, count, offset, from, until)
+}
+
+func (f *fakeReviewsRepository) GetMostRecentReviewExternalIDByAppID(
+	ctx context.Context, appID int64,
+) (string, error) {
+	if f.getMostRecentExternalIDFn == nil {
+		return "", nil
+	}
+	return f.getMostRecentExternalIDFn(ctx, appID)
 }
 
 func (f *fakeReviewsRepository) CreateReview(
@@ -39,20 +49,20 @@ func (f *fakeItunesClient) GetReviews(ctx context.Context, p itunes.GetReviewsPa
 }
 
 type fakeJobsRepo struct {
-	createJobFn               func(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error)
-	getJobByIDFn              func(ctx context.Context, id int64) (*IngestionJob, error)
-	getActiveByAppIDFn        func(ctx context.Context, appID int64) (*IngestionJob, error)
-	getMostRecentInactiveFn   func(ctx context.Context, appID int64) (*IngestionJob, error)
-	hasCompletedJobFn         func(ctx context.Context, appID int64) (bool, error)
-	claimNextQueuedJobFn      func(ctx context.Context) (*IngestionJob, error)
-	reclaimOrphanedFn         func(ctx context.Context) ([]int64, error)
-	applyPageResultFn         func(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error)
-	markJobCompletedFn        func(ctx context.Context, id int64) error
-	markJobFailedFn           func(ctx context.Context, id int64, errMsg string) error
+	createJobFn             func(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time, lastExtID string) (*IngestionJob, error)
+	getJobByIDFn            func(ctx context.Context, id int64) (*IngestionJob, error)
+	getActiveByAppIDFn      func(ctx context.Context, appID int64) (*IngestionJob, error)
+	getMostRecentInactiveFn func(ctx context.Context, appID int64) (*IngestionJob, error)
+	hasCompletedJobFn       func(ctx context.Context, appID int64) (bool, error)
+	claimNextQueuedJobFn    func(ctx context.Context) (*IngestionJob, error)
+	reclaimOrphanedFn       func(ctx context.Context) ([]int64, error)
+	applyPageResultFn       func(ctx context.Context, jobID int64, page int, lastExtID string, inputs []CreateReviewInput) ([]Review, error)
+	markJobCompletedFn      func(ctx context.Context, id int64) error
+	markJobFailedFn         func(ctx context.Context, id int64, errMsg string) error
 }
 
-func (f *fakeJobsRepo) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
-	return f.createJobFn(ctx, appID, mode, startAt)
+func (f *fakeJobsRepo) CreateJob(ctx context.Context, appID int64, mode IngestionJobMode, startAt time.Time, lastExtID string) (*IngestionJob, error) {
+	return f.createJobFn(ctx, appID, mode, startAt, lastExtID)
 }
 func (f *fakeJobsRepo) GetJobByID(ctx context.Context, id int64) (*IngestionJob, error) {
 	return f.getJobByIDFn(ctx, id)
@@ -144,6 +154,15 @@ func newTestServiceWithJobs(t *testing.T, jobs IngestionJobsRepository, client i
 		itunesClient: client,
 		jobs:         jobs,
 		now:          func() time.Time { return fixedNow },
+	}
+}
+
+func newTestServiceWithJobsAndReviews(t *testing.T, jobs IngestionJobsRepository, repo ReviewsRepository, fixedNow time.Time) *reviewsService {
+	t.Helper()
+	return &reviewsService{
+		repository: repo,
+		jobs:       jobs,
+		now:        func() time.Time { return fixedNow },
 	}
 }
 
@@ -486,16 +505,24 @@ func TestReviewsService(t *testing.T) {
 		startAt := fixedNow.Add(15 * time.Minute)
 		var gotMode IngestionJobMode
 		var gotStartAt time.Time
+		var gotWatermark string
 		want := &IngestionJob{ID: 42, AppID: 7, Mode: IngestionJobModeFullScan, JobStartTime: startAt}
 		jobs := &fakeJobsRepo{
 			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return false, nil },
-			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, startAt time.Time) (*IngestionJob, error) {
+			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, startAt time.Time, lastExtID string) (*IngestionJob, error) {
 				gotMode = mode
 				gotStartAt = startAt
+				gotWatermark = lastExtID
 				return want, nil
 			},
 		}
-		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+		reviewsRepo := &fakeReviewsRepository{
+			getMostRecentExternalIDFn: func(context.Context, int64) (string, error) {
+				t.Fatal("GetMostRecentReviewExternalIDByAppID should not be called when hasCompleted=false")
+				return "", nil
+			},
+		}
+		svc := newTestServiceWithJobsAndReviews(t, jobs, reviewsRepo, fixedNow)
 
 		got, already, err := svc.EnqueueScan(ctx, 7, startAt)
 		if err != nil {
@@ -507,23 +534,36 @@ func TestReviewsService(t *testing.T) {
 		if !gotStartAt.Equal(startAt) {
 			t.Errorf("createJob startAt = %v, want %v", gotStartAt, startAt)
 		}
+		if gotWatermark != "" {
+			t.Errorf("createJob watermark = %q, want empty", gotWatermark)
+		}
 		if got != want || already {
 			t.Errorf("got=(%+v, %t), want=(%+v, false)", got, already, want)
 		}
 	})
 
-	t.Run("EnqueueScan_subsequent_picksMostRecent", func(t *testing.T) {
+	t.Run("EnqueueScan_subsequent_picksMostRecent_seedsWatermark", func(t *testing.T) {
 		startAt := fixedNow
 		var gotMode IngestionJobMode
-		want := &IngestionJob{ID: 43, AppID: 7, Mode: IngestionJobModeMostRecent, JobStartTime: startAt}
+		var gotWatermark string
+		want := &IngestionJob{ID: 43, AppID: 7, Mode: IngestionJobModeMostRecent, JobStartTime: startAt, LastProcessedReviewExternalID: "ext-99"}
 		jobs := &fakeJobsRepo{
 			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
-			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, _ time.Time) (*IngestionJob, error) {
+			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, _ time.Time, lastExtID string) (*IngestionJob, error) {
 				gotMode = mode
+				gotWatermark = lastExtID
 				return want, nil
 			},
 		}
-		svc := newTestServiceWithJobs(t, jobs, nil, fixedNow)
+		reviewsRepo := &fakeReviewsRepository{
+			getMostRecentExternalIDFn: func(_ context.Context, appID int64) (string, error) {
+				if appID != 7 {
+					t.Errorf("GetMostRecentReviewExternalIDByAppID appID = %d, want 7", appID)
+				}
+				return "ext-99", nil
+			},
+		}
+		svc := newTestServiceWithJobsAndReviews(t, jobs, reviewsRepo, fixedNow)
 
 		got, already, err := svc.EnqueueScan(ctx, 7, startAt)
 		if err != nil {
@@ -532,8 +572,64 @@ func TestReviewsService(t *testing.T) {
 		if gotMode != IngestionJobModeMostRecent {
 			t.Errorf("createJob mode = %q, want most_recent", gotMode)
 		}
+		if gotWatermark != "ext-99" {
+			t.Errorf("createJob watermark = %q, want %q", gotWatermark, "ext-99")
+		}
 		if got != want || already {
 			t.Errorf("got=(%+v, %t), want=(%+v, false)", got, already, want)
+		}
+	})
+
+	t.Run("EnqueueScan_subsequent_noReviewsStored_passesEmptyWatermark", func(t *testing.T) {
+		startAt := fixedNow
+		var gotMode IngestionJobMode
+		var gotWatermark string
+		want := &IngestionJob{ID: 44, AppID: 7, Mode: IngestionJobModeMostRecent, JobStartTime: startAt}
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
+			createJobFn: func(_ context.Context, appID int64, mode IngestionJobMode, _ time.Time, lastExtID string) (*IngestionJob, error) {
+				gotMode = mode
+				gotWatermark = lastExtID
+				return want, nil
+			},
+		}
+		reviewsRepo := &fakeReviewsRepository{
+			getMostRecentExternalIDFn: func(context.Context, int64) (string, error) { return "", nil },
+		}
+		svc := newTestServiceWithJobsAndReviews(t, jobs, reviewsRepo, fixedNow)
+
+		_, _, err := svc.EnqueueScan(ctx, 7, startAt)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotMode != IngestionJobModeMostRecent {
+			t.Errorf("createJob mode = %q, want most_recent", gotMode)
+		}
+		if gotWatermark != "" {
+			t.Errorf("createJob watermark = %q, want empty", gotWatermark)
+		}
+	})
+
+	t.Run("EnqueueScan_subsequent_lookupError_wraps", func(t *testing.T) {
+		boom := errors.New("db down")
+		jobs := &fakeJobsRepo{
+			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
+			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time, string) (*IngestionJob, error) {
+				t.Fatal("CreateJob should not be called when GetMostRecentReviewExternalIDByAppID fails")
+				return nil, nil
+			},
+		}
+		reviewsRepo := &fakeReviewsRepository{
+			getMostRecentExternalIDFn: func(context.Context, int64) (string, error) { return "", boom },
+		}
+		svc := newTestServiceWithJobsAndReviews(t, jobs, reviewsRepo, fixedNow)
+
+		_, _, err := svc.EnqueueScan(ctx, 7, fixedNow)
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: enqueue scan") {
+			t.Errorf("err message %q missing 'reviews: enqueue scan'", err.Error())
 		}
 	})
 
@@ -541,7 +637,7 @@ func TestReviewsService(t *testing.T) {
 		existing := &IngestionJob{ID: 99, AppID: 7, Status: IngestionJobStatusProcessing}
 		jobs := &fakeJobsRepo{
 			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return true, nil },
-			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time) (*IngestionJob, error) {
+			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time, string) (*IngestionJob, error) {
 				return nil, ErrActiveJobExists
 			},
 			getActiveByAppIDFn: func(context.Context, int64) (*IngestionJob, error) {
@@ -562,7 +658,7 @@ func TestReviewsService(t *testing.T) {
 	t.Run("EnqueueScan_activeExists_butVanishedRace_returnsSentinel", func(t *testing.T) {
 		jobs := &fakeJobsRepo{
 			hasCompletedJobFn: func(context.Context, int64) (bool, error) { return false, nil },
-			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time) (*IngestionJob, error) {
+			createJobFn: func(context.Context, int64, IngestionJobMode, time.Time, string) (*IngestionJob, error) {
 				return nil, ErrActiveJobExists
 			},
 			getActiveByAppIDFn: func(context.Context, int64) (*IngestionJob, error) {

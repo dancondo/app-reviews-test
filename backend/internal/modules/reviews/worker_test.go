@@ -18,7 +18,7 @@ type fakeJobsRepoForWorker struct {
 	failedReasons map[int64]string
 }
 
-func (f *fakeJobsRepoForWorker) CreateJob(context.Context, int64, IngestionJobMode, time.Time) (*IngestionJob, error) {
+func (f *fakeJobsRepoForWorker) CreateJob(context.Context, int64, IngestionJobMode, time.Time, string) (*IngestionJob, error) {
 	return nil, nil
 }
 func (f *fakeJobsRepoForWorker) GetJobByID(context.Context, int64) (*IngestionJob, error) {

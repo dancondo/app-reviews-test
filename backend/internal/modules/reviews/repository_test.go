@@ -2,6 +2,7 @@ package reviews
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -122,6 +123,65 @@ func TestReviewsRepository(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), "reviews: get by date range") {
 			t.Errorf("err message %q missing 'reviews: get by date range'", err.Error())
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetMostRecentReviewExternalIDByAppID_happy", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		rows := sqlmock.NewRows([]string{"external_id"}).AddRow("ext-newest")
+		mock.ExpectQuery(queryGetMostRecentReviewExternalIDByAppID).
+			WithArgs(int64(7)).
+			WillReturnRows(rows)
+
+		got, err := repo.GetMostRecentReviewExternalIDByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "ext-newest" {
+			t.Errorf("got = %q, want %q", got, "ext-newest")
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetMostRecentReviewExternalIDByAppID_noRows", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		mock.ExpectQuery(queryGetMostRecentReviewExternalIDByAppID).
+			WithArgs(int64(7)).
+			WillReturnError(sql.ErrNoRows)
+
+		got, err := repo.GetMostRecentReviewExternalIDByAppID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != "" {
+			t.Errorf("got = %q, want empty", got)
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetMostRecentReviewExternalIDByAppID_dbError", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		boom := errors.New("boom")
+		mock.ExpectQuery(queryGetMostRecentReviewExternalIDByAppID).
+			WithArgs(int64(7)).
+			WillReturnError(boom)
+
+		_, err := repo.GetMostRecentReviewExternalIDByAppID(ctx, 7)
+		if err == nil {
+			t.Fatal("expected error, got nil")
+		}
+		if !errors.Is(err, boom) {
+			t.Errorf("err = %v, want wrapped boom", err)
+		}
+		if !strings.Contains(err.Error(), "reviews: get most recent external id") {
+			t.Errorf("err message %q missing 'reviews: get most recent external id'", err.Error())
 		}
 		assertExpectations(t, mock)
 	})

@@ -174,11 +174,17 @@ func (s *reviewsService) EnqueueScan(ctx context.Context, appID int64, startAt t
 		return nil, false, fmt.Errorf("reviews: enqueue scan: %w", err)
 	}
 	mode := IngestionJobModeFullScan
+	watermark := ""
 	if hasCompleted {
 		mode = IngestionJobModeMostRecent
+		latestExternalID, err := s.repository.GetMostRecentReviewExternalIDByAppID(ctx, appID)
+		if err != nil {
+			return nil, false, fmt.Errorf("reviews: enqueue scan: %w", err)
+		}
+		watermark = latestExternalID
 	}
 
-	job, err := s.jobs.CreateJob(ctx, appID, mode, startAt)
+	job, err := s.jobs.CreateJob(ctx, appID, mode, startAt, watermark)
 	if err == nil {
 		return job, false, nil
 	}

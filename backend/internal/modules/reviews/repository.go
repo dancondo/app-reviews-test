@@ -18,6 +18,12 @@ const (
  ORDER BY reviewed_at DESC
  LIMIT $4 OFFSET $5`
 
+	queryGetMostRecentReviewExternalIDByAppID = `SELECT external_id
+  FROM reviews
+ WHERE app_id = $1
+ ORDER BY reviewed_at DESC
+ LIMIT 1`
+
 	queryCreateReview = `INSERT INTO reviews
     (external_id, app_id, author, score, title, body, version,
      raw_payload, reviewed_at)
@@ -30,6 +36,7 @@ RETURNING id, created_at`
 // ReviewsRepository persists Review rows in Postgres.
 type ReviewsRepository interface {
 	GetAppReviewsByDateRange(ctx context.Context, appID int64, count, offset int, from, until time.Time) ([]Review, error)
+	GetMostRecentReviewExternalIDByAppID(ctx context.Context, appID int64) (string, error)
 	CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error)
 }
 
@@ -103,6 +110,22 @@ func (r *reviewsRepository) GetAppReviewsByDateRange(
 		return nil, fmt.Errorf("reviews: get by date range: %w", err)
 	}
 	return reviews, nil
+}
+
+// GetMostRecentReviewExternalIDByAppID returns the external_id of the
+// stored review for appID with the highest reviewed_at. Returns "" when
+// the app has no stored reviews — callers treat that as "no watermark to
+// seed".
+func (r *reviewsRepository) GetMostRecentReviewExternalIDByAppID(ctx context.Context, appID int64) (string, error) {
+	var externalID string
+	err := r.db.QueryRowContext(ctx, queryGetMostRecentReviewExternalIDByAppID, appID).Scan(&externalID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", fmt.Errorf("reviews: get most recent external id: %w", err)
+	}
+	return externalID, nil
 }
 
 func (r *reviewsRepository) CreateReview(ctx context.Context, in CreateReviewInput) (*Review, error) {
