@@ -10,14 +10,17 @@ type mockAppsRepository struct {
 	t *testing.T
 
 	getAllFn    func(ctx context.Context, limit, offset int) ([]App, error)
+	getByIDFn   func(ctx context.Context, id int64) (*App, error)
 	getByExtFn  func(ctx context.Context, provider Provider, externalID string) (*App, error)
 	getBySlugFn func(ctx context.Context, slug string) (*App, error)
 	createFn    func(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error)
 
-	getAllCalled    bool
-	getAllCall      struct{ limit, offset int }
-	getByExtCalled  bool
-	getByExtCall    struct {
+	getAllCalled   bool
+	getAllCall     struct{ limit, offset int }
+	getByIDCalled  bool
+	getByIDCall    struct{ id int64 }
+	getByExtCalled bool
+	getByExtCall   struct {
 		provider   Provider
 		externalID string
 	}
@@ -38,6 +41,15 @@ func (m *mockAppsRepository) GetAllApps(ctx context.Context, limit, offset int) 
 		m.t.Fatalf("unexpected GetAllApps call")
 	}
 	return m.getAllFn(ctx, limit, offset)
+}
+
+func (m *mockAppsRepository) GetAppByID(ctx context.Context, id int64) (*App, error) {
+	m.getByIDCalled = true
+	m.getByIDCall.id = id
+	if m.getByIDFn == nil {
+		m.t.Fatalf("unexpected GetAppByID call")
+	}
+	return m.getByIDFn(ctx, id)
 }
 
 func (m *mockAppsRepository) GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error) {
@@ -166,6 +178,42 @@ func TestAppsService(t *testing.T) {
 		}
 		if mock.getAllCall.limit != 25 || mock.getAllCall.offset != 7 {
 			t.Errorf("repo received (limit=%d, offset=%d), want (25, 7)", mock.getAllCall.limit, mock.getAllCall.offset)
+		}
+	})
+
+	t.Run("GetAppByID_passthrough", func(t *testing.T) {
+		svc, mock := newTestService(t)
+
+		want := &App{ID: 7, Slug: "acme-ios", Name: "Acme", Provider: ProviderApple, ExternalID: "123"}
+		mock.getByIDFn = func(ctx context.Context, id int64) (*App, error) {
+			return want, nil
+		}
+
+		got, err := svc.GetAppByID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != want {
+			t.Errorf("got %+v, want %+v", got, want)
+		}
+		if mock.getByIDCall.id != 7 {
+			t.Errorf("repo received id=%d, want 7", mock.getByIDCall.id)
+		}
+	})
+
+	t.Run("GetAppByID_notFound", func(t *testing.T) {
+		svc, mock := newTestService(t)
+
+		mock.getByIDFn = func(ctx context.Context, id int64) (*App, error) {
+			return nil, nil
+		}
+
+		got, err := svc.GetAppByID(ctx, 404)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
 		}
 	})
 

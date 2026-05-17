@@ -98,6 +98,48 @@ func TestAppsRepository(t *testing.T) {
 		assertExpectations(t, mock)
 	})
 
+	t.Run("GetAppByID_found", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		rows := sqlmock.NewRows([]string{"id", "slug", "name", "provider", "external_id"}).
+			AddRow(int64(7), "acme-ios", "Acme", "apple", "ext-123")
+		mock.ExpectQuery(queryGetAppByID).
+			WithArgs(int64(7)).
+			WillReturnRows(rows)
+
+		got, err := repo.GetAppByID(ctx, 7)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got == nil {
+			t.Fatal("expected non-nil app")
+		}
+		want := App{ID: 7, Slug: "acme-ios", Name: "Acme", Provider: ProviderApple, ExternalID: "ext-123"}
+		if *got != want {
+			t.Errorf("got %+v, want %+v", *got, want)
+		}
+		assertExpectations(t, mock)
+	})
+
+	t.Run("GetAppByID_notFound", func(t *testing.T) {
+		repo, mock, cleanup := newTestRepo(t)
+		defer cleanup()
+
+		mock.ExpectQuery(queryGetAppByID).
+			WithArgs(int64(404)).
+			WillReturnError(sql.ErrNoRows)
+
+		got, err := repo.GetAppByID(ctx, 404)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if got != nil {
+			t.Errorf("got %+v, want nil", got)
+		}
+		assertExpectations(t, mock)
+	})
+
 	t.Run("GetAppByExternalID_found", func(t *testing.T) {
 		repo, mock, cleanup := newTestRepo(t)
 		defer cleanup()

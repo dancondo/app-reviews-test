@@ -13,6 +13,10 @@ const (
    ORDER BY id ASC
    LIMIT $1 OFFSET $2`
 
+	queryGetAppByID = `SELECT id, slug, name, provider, external_id
+    FROM apps
+   WHERE id = $1`
+
 	queryGetAppByExternalID = `SELECT id, slug, name, provider, external_id
     FROM apps
    WHERE provider = $1 AND external_id = $2`
@@ -28,6 +32,7 @@ const (
 
 type AppsRepository interface {
 	GetAllApps(ctx context.Context, limit, offset int) ([]App, error)
+	GetAppByID(ctx context.Context, id int64) (*App, error)
 	GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error)
 	GetAppBySlug(ctx context.Context, slug string) (*App, error)
 	CreateApp(ctx context.Context, name, externalID string, provider Provider, slug string) (*App, error)
@@ -62,6 +67,19 @@ func (r *appsRepository) GetAllApps(ctx context.Context, limit, offset int) ([]A
 		return nil, fmt.Errorf("apps: get all: %w", err)
 	}
 	return apps, nil
+}
+
+func (r *appsRepository) GetAppByID(ctx context.Context, id int64) (*App, error) {
+	var a App
+	err := r.db.QueryRowContext(ctx, queryGetAppByID, id).
+		Scan(&a.ID, &a.Slug, &a.Name, &a.Provider, &a.ExternalID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("apps: get by id: %w", err)
+	}
+	return &a, nil
 }
 
 func (r *appsRepository) GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error) {

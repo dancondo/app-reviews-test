@@ -10,6 +10,7 @@ var ErrInvalidProvider = errors.New("apps: invalid provider")
 
 type AppsService interface {
 	GetAllApps(ctx context.Context, limit, offset int) ([]App, error)
+	GetAppByID(ctx context.Context, id int64) (*App, error)
 	GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error)
 	GetAppBySlug(ctx context.Context, slug string) (*App, error)
 	CreateApp(ctx context.Context, name, externalID string, provider Provider) (*App, error)
@@ -28,6 +29,10 @@ func NewService(repository AppsRepository) AppsService {
 
 func (s *appsService) GetAllApps(ctx context.Context, limit, offset int) ([]App, error) {
 	return s.repository.GetAllApps(ctx, limit, offset)
+}
+
+func (s *appsService) GetAppByID(ctx context.Context, id int64) (*App, error) {
+	return s.repository.GetAppByID(ctx, id)
 }
 
 func (s *appsService) GetAppByExternalID(ctx context.Context, provider Provider, externalID string) (*App, error) {
