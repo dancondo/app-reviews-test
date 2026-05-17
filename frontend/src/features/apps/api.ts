@@ -17,3 +17,7 @@ export function listApps(params: ListAppsParams = {}): Promise<ListAppsResponse>
 export function createApp(input: CreateAppInput): Promise<App> {
   return post<App>("/apps", { ...input });
 }
+
+export function getAppBySlug(slug: string): Promise<App> {
+  return get<App>(`/apps/${slug}`);
+}
