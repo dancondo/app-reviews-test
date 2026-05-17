@@ -27,7 +27,7 @@ db:
 	docker compose up -d db
 
 backend:
-	cd backend && go run ./cmd/server
+	cd backend && DATABASE_URL=$${DATABASE_URL:-postgres://postgres:postgres@localhost:15432/runway?sslmode=disable} go run ./cmd/server
 
 frontend:
 	cd frontend && npm run dev
