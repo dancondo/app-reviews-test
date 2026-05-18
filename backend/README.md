@@ -215,9 +215,11 @@ The summary payload classifies the app into one of four states the UI can render
 Riding alongside the state, every frame carries a `hasNewReviews` boolean so the UI can prompt the user to refresh the list when fresh reviews land *while they're watching*:
 
 - When the SSE connection opens, the handler captures `baselineCount = CountReviewsByAppID(appID)` — a per-stream, in-memory snapshot.
-- On each poll tick, it compares the live count to the baseline. `hasNewReviews` is true only when **(a)** the most recent inactive job is `completed` *and* **(b)** `current > baseline`. Any other combination — no previous job, previous job failed, count unchanged — collapses to false. See `hasNewReviewsFromCounts` in `reviews/api/dto.go`.
+- `hasNewReviews` is emitted as a **one-shot spike**, not a sticky flag. It can only flip `true` on the emit where `previousJob.id` transitions to a new value (a job just completed), and only when **(a)** that new previous job's status is `completed` *and* **(b)** the refreshed count exceeds the running `baselineCount`. See `hasNewReviewsFromCounts` in `reviews/api/dto.go`.
+- After every emit the handler advances `baselineCount = current`, so the very next poll with the same `previousJob.id` — and any later job that completes with zero new reviews — collapses back to `false`. Pinning the spike to *new-job-with-new-rows* (rather than a sticky "count ever grew" signal) is what stops a subsequent zero-add scan from re-triggering the UI banner.
+- The count is refetched only on `previousJob.id` transitions, not on every poll. If that refetch fails the handler logs and reuses `baselineCount` for `current`, so the flag stays false rather than flapping.
 - The baseline is intentionally per-stream: a browser refresh or EventSource auto-reconnect re-captures it from the current count, so the flag never fires on initial page load — only on reviews that arrive after the user started watching.
-- If the count query fails mid-stream, the handler logs and reuses `baseline` for `current`, so the flag stays false rather than flapping.
+- The frontend (`ReviewsList.tsx`) latches the spike into a sticky local `hasNewReviews` state that the user clears with the reload button. The server's contract is "fire once per actual new-review growth tied to a newly-completed job"; the stickiness lives on the client.
 
 ---
 

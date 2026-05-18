@@ -21,10 +21,10 @@ type fakeReviewsService struct {
 	enqueueFn        func(ctx context.Context, appID int64, startAt time.Time) (*reviews.IngestionJob, bool, error)
 	getSummaryFn     func(ctx context.Context, appID int64) (*reviews.AppJobsSummary, error)
 	getRecentFn      func(ctx context.Context, appID int64, count, offset int, rng reviews.RecentRange) ([]reviews.Review, error)
-	// countByAppFn drives StreamAppJobsSummary's per-stream baseline (first
-	// call) and per-poll comparison (subsequent calls). The handler will
-	// invoke it many times during an SSE connection; tests typically branch
-	// on the call counter (countCalls) to return successive values.
+	// countByAppFn drives StreamAppJobsSummary's per-stream baseline (the
+	// first call, captured when the stream opens) plus one refresh each
+	// time previousJob.id transitions to a new value. Tests typically
+	// branch on the call counter (countCalls) to return successive values.
 	countByAppFn     func(ctx context.Context, appID int64, callIdx int) (int64, error)
 	countCalls       int
 	enqueueCalled    bool
@@ -570,18 +570,35 @@ func TestHandler(t *testing.T) {
 		}
 	})
 
-	t.Run("StreamAppJobsSummary_hasNewReviews_trueAfterCountGrows", func(t *testing.T) {
-		completedJob := jobFixture()
-		completedJob.Status = reviews.IngestionJobStatusCompleted
+	t.Run("StreamAppJobsSummary_hasNewReviews_trueOnTransitionWhenCountGrew", func(t *testing.T) {
+		// hasNewReviews can only flip true on the emit where previousJob.id
+		// transitions to a new value AND the refreshed count exceeds the
+		// running baseline. Drive a job-id transition (41 → 42) and grow the
+		// count across the transition.
+		job41 := &reviews.IngestionJob{
+			ID: 41, AppID: 7, Status: reviews.IngestionJobStatusCompleted,
+			JobStartTime: time.Date(2026, 5, 17, 11, 0, 0, 0, time.UTC),
+		}
+		job42 := &reviews.IngestionJob{
+			ID: 42, AppID: 7, Status: reviews.IngestionJobStatusCompleted,
+			JobStartTime: time.Date(2026, 5, 17, 11, 30, 0, 0, time.UTC),
+		}
+		summaries := []*reviews.AppJobsSummary{
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule, PreviousJob: job41},
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule, PreviousJob: job42},
+		}
+		var calls int32
 		rsvc := &fakeReviewsService{
 			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
-				return &reviews.AppJobsSummary{
-					Status:      reviews.JobsSummaryStatusAvailableToSchedule,
-					PreviousJob: completedJob,
-				}, nil
+				i := int(atomic.AddInt32(&calls, 1)) - 1
+				if i >= len(summaries) {
+					i = len(summaries) - 1
+				}
+				return summaries[i], nil
 			},
-			// First call (baseline) → 10. Initial emit (call idx 1) → 10
-			// (current == baseline, false). From the second poll onward → 12.
+			// idx 0: stream-open baseline = 10.
+			// idx 1: transition 0→41 refetch = 10 (no growth → first frame false).
+			// idx 2: transition 41→42 refetch = 12 (12 > 10 → second frame true).
 			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
 				if idx <= 1 {
 					return 10, nil
@@ -607,7 +624,10 @@ func TestHandler(t *testing.T) {
 			t.Fatalf("decode first frame: %v", err)
 		}
 		if first.HasNewReviews {
-			t.Errorf("initial hasNewReviews = true; want false (10 == 10)")
+			t.Errorf("first.hasNewReviews = true; want false (10 == 10 on 0→41 transition)")
+		}
+		if first.PreviousJob == nil || first.PreviousJob.ID != 41 {
+			t.Errorf("first.previousJob = %+v, want id=41", first.PreviousJob)
 		}
 
 		var second AppJobsSummaryResponse
@@ -615,7 +635,142 @@ func TestHandler(t *testing.T) {
 			t.Fatalf("decode second frame: %v", err)
 		}
 		if !second.HasNewReviews {
-			t.Errorf("second.hasNewReviews = false; want true (12 > 10)")
+			t.Errorf("second.hasNewReviews = false; want true (12 > 10 on 41→42 transition)")
+		}
+		if second.PreviousJob == nil || second.PreviousJob.ID != 42 {
+			t.Errorf("second.previousJob = %+v, want id=42", second.PreviousJob)
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_spikesOnTransitionThenResets", func(t *testing.T) {
+		// Same previousJob across two emits — the flag must spike true on
+		// the transition emit and reset to false on the very next poll
+		// (baseline has advanced; current is no longer ahead). This locks
+		// the spike-not-sticky semantic the frontend relies on.
+		completedJob := jobFixture()
+		completedJob.Status = reviews.IngestionJobStatusCompleted
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				return &reviews.AppJobsSummary{
+					Status:      reviews.JobsSummaryStatusAvailableToSchedule,
+					PreviousJob: completedJob,
+				}, nil
+			},
+			// idx 0 baseline = 5. idx 1 (0→42 transition) = 7. No further
+			// fetches expected — previousJob.id stays at 42.
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx == 0 {
+					return 5, nil
+				}
+				return 7, nil
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		h := newHandler(rsvc, asvc)
+		h.jobsStreamPoll = 5 * time.Millisecond
+		h.jobsStreamKeepalive = 1 * time.Hour
+
+		srv := httptest.NewServer(newRouterForTest(h))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var first AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &first); err != nil {
+			t.Fatalf("decode first frame: %v", err)
+		}
+		if !first.HasNewReviews {
+			t.Errorf("first.hasNewReviews = false; want true (7 > 5 on transition emit)")
+		}
+
+		var second AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &second); err != nil {
+			t.Fatalf("decode second frame: %v", err)
+		}
+		if second.HasNewReviews {
+			t.Errorf("second.hasNewReviews = true; want false (no transition; baseline now == current)")
+		}
+	})
+
+	t.Run("StreamAppJobsSummary_hasNewReviews_falseOnZeroAddTransition", func(t *testing.T) {
+		// Regression: the user's original bug. Once the running baseline
+		// has advanced past stream-open, a subsequent job.id transition
+		// that adds zero reviews must NOT re-emit hasNewReviews=true.
+		job41 := &reviews.IngestionJob{
+			ID: 41, AppID: 7, Status: reviews.IngestionJobStatusCompleted,
+			JobStartTime: time.Date(2026, 5, 17, 11, 0, 0, 0, time.UTC),
+		}
+		job42 := &reviews.IngestionJob{
+			ID: 42, AppID: 7, Status: reviews.IngestionJobStatusCompleted,
+			JobStartTime: time.Date(2026, 5, 17, 11, 30, 0, 0, time.UTC),
+		}
+		summaries := []*reviews.AppJobsSummary{
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule},                       // no previous job yet
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule, PreviousJob: job41},   // job 1 done, +5 reviews
+			{Status: reviews.JobsSummaryStatusAvailableToSchedule, PreviousJob: job42},   // job 2 done, +0 reviews
+		}
+		var calls int32
+		rsvc := &fakeReviewsService{
+			getSummaryFn: func(context.Context, int64) (*reviews.AppJobsSummary, error) {
+				i := int(atomic.AddInt32(&calls, 1)) - 1
+				if i >= len(summaries) {
+					i = len(summaries) - 1
+				}
+				return summaries[i], nil
+			},
+			// idx 0 baseline = 0. idx 1 (0→41 transition) = 5. idx 2 (41→42
+			// transition) = 5 (job 42 found no new reviews).
+			countByAppFn: func(_ context.Context, _ int64, idx int) (int64, error) {
+				if idx == 0 {
+					return 0, nil
+				}
+				return 5, nil
+			},
+		}
+		asvc := &fakeAppsService{
+			getBySlugFn: func(context.Context, string) (*apps.App, error) { return app, nil },
+		}
+		h := newHandler(rsvc, asvc)
+		h.jobsStreamPoll = 5 * time.Millisecond
+		h.jobsStreamKeepalive = 1 * time.Hour
+
+		srv := httptest.NewServer(newRouterForTest(h))
+		defer srv.Close()
+
+		stream := openSSE(t, srv, "/api/apps/apple-389801252/reviews/jobs")
+		defer stream.Close()
+
+		var first AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &first); err != nil {
+			t.Fatalf("decode first frame: %v", err)
+		}
+		if first.HasNewReviews || first.PreviousJob != nil {
+			t.Errorf("first frame: hasNew=%t, previousJob=%+v; want false, nil", first.HasNewReviews, first.PreviousJob)
+		}
+
+		var second AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &second); err != nil {
+			t.Fatalf("decode second frame: %v", err)
+		}
+		if !second.HasNewReviews {
+			t.Errorf("second frame (0→41, +5 reviews): hasNew=false; want true")
+		}
+		if second.PreviousJob == nil || second.PreviousJob.ID != 41 {
+			t.Errorf("second.previousJob = %+v, want id=41", second.PreviousJob)
+		}
+
+		var third AppJobsSummaryResponse
+		if err := json.Unmarshal([]byte(stream.next(t)), &third); err != nil {
+			t.Fatalf("decode third frame: %v", err)
+		}
+		if third.HasNewReviews {
+			t.Errorf("third frame (41→42, +0 reviews): hasNew=true; want false — this is the regression")
+		}
+		if third.PreviousJob == nil || third.PreviousJob.ID != 42 {
+			t.Errorf("third.previousJob = %+v, want id=42", third.PreviousJob)
 		}
 	})
 
